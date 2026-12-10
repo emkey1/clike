@@ -556,8 +556,20 @@ static ASTNodeClike* varDeclarationNoSemi(ParserClike *p, ClikeToken type_token,
         do {
             if (count >= capacity) {
                 capacity *= 2;
-                dims = (int*)realloc(dims, sizeof(int) * capacity);
-                dim_exprs = (ASTNodeClike**)realloc(dim_exprs, sizeof(ASTNodeClike*) * capacity);
+                /* Each list is taken as soon as it has grown, so neither is lost if the
+                 * other can't. Out of memory is a compile error, and the dimensions so far
+                 * are all the declaration gets. */
+                int *more_dims = (int*)realloc(dims, sizeof(int) * capacity);
+                if (more_dims) dims = more_dims;
+                ASTNodeClike **more_exprs = more_dims
+                    ? (ASTNodeClike**)realloc(dim_exprs, sizeof(ASTNodeClike*) * capacity)
+                    : NULL;
+                if (more_exprs) dim_exprs = more_exprs;
+                if (!more_dims || !more_exprs) {
+                    fprintf(stderr, "Memory allocation error parsing array dimensions\n");
+                    clike_error_count++;
+                    break;
+                }
             }
             ASTNodeClike *dimExpr = NULL;
             if (p->current.type != CLIKE_TOKEN_RBRACKET) {

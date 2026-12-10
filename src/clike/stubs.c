@@ -91,7 +91,13 @@ void addChild(AST* parent, AST* child) {
     if (!parent || !child) return;
     if (parent->child_capacity <= parent->child_count) {
         int newcap = parent->child_capacity ? parent->child_capacity * 2 : 4;
-        parent->children = (AST**)realloc(parent->children, sizeof(AST*) * newcap);
+        AST **grown = (AST**)realloc(parent->children, sizeof(AST*) * newcap);
+        if (!grown) {
+            /* The child is left out and the list stays as it was. */
+            fprintf(stderr, "Memory allocation error in addChild\n");
+            return;
+        }
+        parent->children = grown;
         parent->child_capacity = newcap;
     }
     parent->children[parent->child_count++] = child;
