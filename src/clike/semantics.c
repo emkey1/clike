@@ -975,7 +975,10 @@ static VarType analyzeExpr(ASTNodeClike *node, ScopeStack *scopes) {
             }
             for (int i = 0; i < node->child_count; ++i) {
                 VarType idxType = analyzeExpr(node->children[i], scopes);
-                if (!isIntlikeType(idxType)) {
+                /* A field's type isn't worked out here (s.k and p->k are TYPE_UNKNOWN), so an
+                 * index of unknown type is left to the VM, as an assignment from one is:
+                 * v[p->k] was refused while k = p->k; v[k] was not. */
+                if (idxType != TYPE_UNKNOWN && !isIntlikeType(idxType)) {
                     fprintf(stderr,
                             "Type error: array index must be integer at line %d, column %d\n",
                             node->children[i]->token.line,
