@@ -124,6 +124,7 @@ static const char *CLIKE_USAGE =
     "     --emit-bytecode <out.pbc>   Compile to a bytecode file for pscalvm and exit (no execution).\n"
     "     --dump-ext-builtins         List extended builtin inventory and exit.\n"
     "     --no-cache                  Compile fresh; neither read nor write cached bytecode.\n"
+    "     -O0                         Turn off compiler and VM optimizations (debugging, A/B timing); implies --no-cache.\n"
     "     --prune-cache               Remove cached bytecode whose source file is gone, then exit.\n"
     "     --verbose                 Print compilation/cache status messages.\n"
     "     --vm-trace-head=N           Trace first N VM instructions (also enabled by 'trace on' in source).\n"
@@ -149,6 +150,7 @@ int clike_main(int argc, char **argv) {
 
     clikeApplyBgRedirectionFromEnv();
     FrontendKind previousKind = frontendPushKind(FRONTEND_KIND_CLIKE);
+    gPscalOptDisabled = false;
 #define CLIKE_RETURN(value)            \
     do {                               \
         int __clike_rc = (value);      \
@@ -202,6 +204,12 @@ int clike_main(int argc, char **argv) {
             prune_cache_flag = 1;
         } else if (strcmp(argv[i], "--no-cache") == 0) {
             no_cache_flag = 1;
+        } else if (strcmp(argv[i], "-O0") == 0) {
+            // Cached bytecode may come from an optimizing compile.
+            gPscalOptDisabled = true;
+            no_cache_flag = 1;
+        } else if (strcmp(argv[i], "-O") == 0 || strcmp(argv[i], "-O1") == 0) {
+            gPscalOptDisabled = false;
         } else if (strcmp(argv[i], "--verbose") == 0) {
             verbose_flag = 1;
         } else if (strncmp(argv[i], "--vm-trace-head=", 16) == 0) {
