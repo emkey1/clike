@@ -366,6 +366,7 @@ static AST *xExpr(ASTNodeClike *n) {
              * into its variable arguments (matches the legacy codegen). */
             const char *canon = (raw && strcasecmp(raw, "scanf") == 0)
                                     ? "readln"
+                                    : (raw && clikeProgramDefinesFunction(raw)) ? raw
                                     : clikeCanonicalBuiltinName(raw);
             AST *call = mkNode(AST_PROCEDURE_CALL, TOKEN_IDENTIFIER, canon, line);
             /* new()/dispose() take a by-reference variable; C passes &var, so

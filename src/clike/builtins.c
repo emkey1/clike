@@ -28,6 +28,17 @@ const char* clikeCanonicalBuiltinName(const char *name) {
     if (strcasecmp(name, "toupper") == 0) {
         return "upcase";
     }
+    // C's string comparisons and error text, over the VM's Free Pascal
+    // routines of the same meaning (<0, 0 or >0; the text of an errno).
+    if (strcasecmp(name, "strcmp") == 0) {
+        return "comparestr";
+    }
+    if (strcasecmp(name, "strcasecmp") == 0) {
+        return "comparetext";
+    }
+    if (strcasecmp(name, "strerror") == 0) {
+        return "syserrormessage";
+    }
     return name;
 }
 
@@ -45,6 +56,9 @@ void clikeRegisterBuiltins(void) {
     registerBuiltinFunction("exit", AST_FUNCTION_DECL, NULL);
     registerBuiltinFunction("remove", AST_PROCEDURE_DECL, NULL);
     registerBuiltinFunction("toupper", AST_FUNCTION_DECL, NULL);
+    registerBuiltinFunction("strcmp", AST_FUNCTION_DECL, NULL);
+    registerBuiltinFunction("strcasecmp", AST_FUNCTION_DECL, NULL);
+    registerBuiltinFunction("strerror", AST_FUNCTION_DECL, NULL);
     registerBuiltinFunction("mstreamcreate", AST_FUNCTION_DECL, NULL);
     registerBuiltinFunction("mstreamloadfromfile", AST_FUNCTION_DECL, NULL);
     /* Procedures, as pscal-core registers them. The kind picks the call

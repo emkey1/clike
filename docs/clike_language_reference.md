@@ -213,6 +213,8 @@ The language provides lightweight concurrency and mutex primitives through the f
 * `lock` – pops a mutex identifier and blocks until it is acquired.
 * `unlock` – releases the mutex whose identifier is on top of the stack.
 * `destroy` – pops a mutex identifier and permanently frees the mutex.
+* `getcurrentthreadid()` – the calling thread's id (the main thread's is 0); `threadswitch()` lets other threads run.
+* Atomic steps on an `int` or `long` variable, shared with Free Pascal's names: `interlockedincrement(n)` and `interlockeddecrement(n)` (the new value), `interlockedexchange(n, v)`, `interlockedexchangeadd(n, d)` (the old value) and `interlockedcompareexchange(n, v, expected)` (stores `v` only if `n` equals `expected`; the old value), and each with a `64` suffix. Pass the variable itself; no `&` is needed and no mutex.
 
 Example:
 
@@ -233,6 +235,21 @@ Strings are edited with functions that return a new string; positions count from
 | `strdelete(s, pos, n)` | `s` without the `n` characters from position `pos` |
 
 `getenv(name)` reads an environment variable and `realtimeclock()` gives the time in seconds, for measuring how long something takes.
+
+C's string comparisons and error text: `strcmp(a, b)` and `strcasecmp(a, b)` (the latter ignoring case) return a negative number, 0 or a positive number as `a` sorts before, equal to or after `b`, and `strerror(code)` gives the text of an `errno` value. A program that defines its own `strcmp`, `strlen` or other C name keeps it.
+
+Also shared with Pascal (Free Pascal's names and meanings):
+
+| Function | Result |
+| :--- | :--- |
+| `pred(x)` | the value before `x` (as `succ` gives the one after) |
+| `frac(x)` | the fractional part of a real, `x - trunc(x)` |
+| `hexstr(n, digits)`, `binstr(n, digits)` | the low `digits` digits of `n` in base 16 (upper case) or 2, zero-padded |
+| `popcnt(n)` | the number of 1 bits, at `n`'s own width |
+| `roldword(n, k)`, `rordword(n, k)` (also `byte`, `word`, `qword`) | rotate left or right by `k` bits (1 when omitted) at that width |
+| `bsfdword(n)`, `bsrdword(n)` (also `byte`, `word`, `qword`) | the index of the lowest or highest 1 bit, 255 when `n` is 0 |
+| `swapendian(n)` | `n` with its bytes reversed, at its own width |
+| `assert(cond [, message])` | ends the program with status 227 and the message (or "Assertion failed") and line on stderr when `cond` is 0 or false |
 
 When PSCAL is built with SDL support (`-DSDL=ON`), clike programs can also call the SDL graphics and audio helpers. This includes the 3D routines `initgraph3d`, `glswapwindow`, `glsetswapinterval`, and a suite of fixed-function helpers (`glclearcolor`, `glclear`, `glcleardepth`, `glmatrixmode`, `glloadidentity`, `gltranslatef`, `glrotatef`, `glscalef`, `glbegin`/`glend`, `glcolor3f`, `glcolor4f`, `glnormal3f`, `gllinewidth`, `gldepthmask`, `gldepthfunc`, `glenable`/`gldisable`, `glcullface`, `glshademodel`, `gllightfv`, `glmaterialfv`, `glmaterialf`, `glcolormaterial`, `glblendfunc`, `glvertex3f`, `glviewport`, `gldepthtest`, ...). A minimal render loop looks like:
 

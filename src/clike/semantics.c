@@ -287,6 +287,9 @@ static void registerBuiltinFunctions(void) {
     registerFunctionSignature(strdup("printf"), TYPE_INT32, 0, 0, 0);
     registerFunctionSignature(strdup("scanf"), TYPE_INT32, 0, 0, 0);
     registerFunctionSignature(strdup("strlen"), TYPE_INT32, 0, 0, 0);
+    registerFunctionSignature(strdup("strcmp"), TYPE_INT32, 0, 0, 0);
+    registerFunctionSignature(strdup("strcasecmp"), TYPE_INT32, 0, 0, 0);
+    registerFunctionSignature(strdup("strerror"), TYPE_UNICODE_STRING, 0, 0, 0);
     registerFunctionSignature(strdup("itoa"), TYPE_VOID, 0, 0, 0);
     registerFunctionSignature(strdup("exit"), TYPE_VOID, 0, 0, 0);
     registerFunctionSignature(strdup("mstreamcreate"), TYPE_MEMORYSTREAM, 0, 0, 0);
@@ -318,6 +321,28 @@ static void registerPredeclaredStreamGlobals(ScopeStack *globalsScope) {
             vtAdd(&globalVars, name, TYPE_FILE, NULL, 0);
         }
     }
+}
+
+/* The functions the last analysed program defines, kept after the analysis
+ * frees its table: the translator asks, so a C spelling it maps onto a VM
+ * builtin (strcmp, strlen, ...) stays the program's own when it defines one. */
+static PSCAL_THREAD_LOCAL char *definedFunctionNames[256];
+static PSCAL_THREAD_LOCAL int definedFunctionCount = 0;
+
+static void clearDefinedFunctionNames(void) {
+    for (int i = 0; i < definedFunctionCount; ++i) {
+        free(definedFunctionNames[i]);
+        definedFunctionNames[i] = NULL;
+    }
+    definedFunctionCount = 0;
+}
+
+int clikeProgramDefinesFunction(const char *name) {
+    if (!name) return 0;
+    for (int i = 0; i < definedFunctionCount; ++i) {
+        if (strcmp(definedFunctionNames[i], name) == 0) return 1;
+    }
+    return 0;
 }
 
 static VarType getFunctionType(const char *name) {
@@ -1199,6 +1224,7 @@ static void analyzeFunction(ASTNodeClike *func) {
 void analyzeSemanticsClike(ASTNodeClike *program, const char *current_path) {
     if (!program) return;
     functionCount = 0;
+    clearDefinedFunctionNames();
     registerBuiltinFunctions();
 
     typedef struct {
@@ -1354,6 +1380,11 @@ void analyzeSemanticsClike(ASTNodeClike *program, const char *current_path) {
     free(globalsScope);
 
     for (int i = 0; i < functionCount; ++i) {
+        if (functions[i].has_definition && functions[i].name &&
+            definedFunctionCount < (int)(sizeof(definedFunctionNames) / sizeof(definedFunctionNames[0]))) {
+            char *copy = strdup(functions[i].name);
+            if (copy) definedFunctionNames[definedFunctionCount++] = copy;
+        }
         free(functions[i].name);
         functions[i].name = NULL;
     }
@@ -1388,6 +1419,7 @@ char *clikeResolveImportPath(const char *orig_path) {
 }
 
 void clikeResetSemanticsState(void) {
+    clearDefinedFunctionNames();
     vtFree(&globalVars);
     for (int i = 0; i < functionCount; ++i) {
         if (functions[i].name) {
