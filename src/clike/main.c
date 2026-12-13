@@ -27,6 +27,7 @@
 #include "vm/vm_fx_policy.h"
 #include "ext_builtins/plugin_loader.h"
 #include "core/cache.h"
+#include "core/bundle.h"
 #include <pscal_paths.h>
 #include "core/utils.h"
 #include "core/build_info.h"
@@ -122,6 +123,8 @@ static const char *CLIKE_USAGE =
     "     --dump-bytecode             Dump compiled bytecode before execution.\n"
     "     --dump-bytecode-only        Dump compiled bytecode and exit (no execution).\n"
     "     --emit-bytecode <out.pbc>   Compile to a bytecode file for pscalvm and exit (no execution).\n"
+    "     --bundle [-o <out>]         Write the program as one executable (this frontend plus its bytecode)\n"
+    "                                 instead of running it; <out> defaults to the source name without extension.\n"
     "     --dump-ext-builtins         List extended builtin inventory and exit.\n"
     "     --no-cache                  Compile fresh; neither read nor write cached bytecode.\n"
     "     -O0                         Turn off compiler and VM optimizations (debugging, A/B timing); implies --no-cache.\n"
@@ -164,6 +167,9 @@ int clike_main(int argc, char **argv) {
     int dump_bytecode_flag = 0;
     int dump_bytecode_only_flag = 0;
     const char *emit_bytecode_path = NULL;
+    int bundle_flag = 0;
+    const char *bundle_out = NULL;
+    char *bundle_default_out = NULL;
     int dump_ext_builtins_flag = 0;
     int vm_trace_head = 0;
     int no_cache_flag = 0;
@@ -198,6 +204,10 @@ int clike_main(int argc, char **argv) {
                 CLIKE_RETURN(EXIT_FAILURE);
             }
             emit_bytecode_path = argv[++i];
+        } else if (strcmp(argv[i], "--bundle") == 0) {
+            bundle_flag = 1;
+        } else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+            bundle_out = argv[++i];
         } else if (strcmp(argv[i], "--dump-ext-builtins") == 0) {
             dump_ext_builtins_flag = 1;
         } else if (strcmp(argv[i], "--prune-cache") == 0) {
@@ -249,6 +259,21 @@ int clike_main(int argc, char **argv) {
     if (!path) {
         fprintf(stderr, "Error: No source file specified.\n%s\n", CLIKE_USAGE);
         CLIKE_RETURN(EXIT_FAILURE);
+    }
+
+    if (bundle_out && !bundle_flag) {
+        fprintf(stderr, "Error: -o names the output of --bundle.\n");
+        CLIKE_RETURN(EXIT_FAILURE);
+    }
+    if (bundle_flag) {
+        if (!pscalBundleTrailingArgs("clike", argc, argv, clike_params_start, &bundle_out)) {
+            CLIKE_RETURN(EXIT_FAILURE);
+        }
+        clike_params_start = argc;
+        if (!bundle_out) {
+            bundle_default_out = pscalBundleDefaultOutput(path);
+            bundle_out = bundle_default_out;
+        }
     }
 
     FILE *f = fopen(path, "rb");
@@ -353,7 +378,7 @@ int clike_main(int argc, char **argv) {
     bool used_cache = false;
     const char* cache_miss_reason = NULL;  // else pscalCacheLastLoadError()
     // A cached chunk comes back already linked; an emitted file must be pre-link.
-    bool skip_cache_load = no_cache_flag || emit_bytecode_path;
+    bool skip_cache_load = no_cache_flag || emit_bytecode_path || bundle_out;
     if (!skip_cache_load) {
         used_cache = loadBytecodeFromCache(path, kClikeCompilerId, argv[0], (const char**)dep_paths, dep_count, &chunk);
     }
@@ -414,11 +439,16 @@ int clike_main(int argc, char **argv) {
         freeImportPaths(dep_paths, dep_count);
         dep_paths = NULL;
         // Written pre-link, like the cache: loadBytecodeFromFile() links once itself.
-        if (emit_bytecode_path) {
-            bool saved = saveBytecodeToFile(emit_bytecode_path, path, &chunk);
-            if (!saved) {
+        if (emit_bytecode_path || bundle_out) {
+            bool saved = true;
+            if (emit_bytecode_path && !saveBytecodeToFile(emit_bytecode_path, path, &chunk)) {
                 fprintf(stderr, "Failed to write bytecode to %s\n", emit_bytecode_path);
+                saved = false;
             }
+            if (bundle_out && !pscalBundleWrite(bundle_out, path, &chunk, NULL, 0)) {
+                saved = false;
+            }
+            free(bundle_default_out);
             freeBytecodeChunk(&chunk);
             freeAST(shared_ast);
             freeASTClike(prog);
@@ -502,7 +532,42 @@ int clike_main(int argc, char **argv) {
 #undef CLIKE_RETURN
 
 #ifndef PSCAL_NO_CLI_ENTRYPOINTS
+/* This executable is a bundle (core/bundle.h): run the program it carries,
+ * with every word after argv[0] its argument. */
+static int clikeRunBundle(PscalBundle *bundle, int argc, char **argv) {
+    clikeApplyBgRedirectionFromEnv();
+    FrontendKind previousKind = frontendPushKind(FRONTEND_KIND_CLIKE);
+    gParamCount = argc > 1 ? argc - 1 : 0;
+    gParamValues = argc > 1 ? &argv[1] : NULL;
+    initSymbolSystemClike();
+    clikeRegisterBuiltins();
+
+    BytecodeChunk chunk;
+    initBytecodeChunk(&chunk);
+    int status = EXIT_FAILURE;
+    if (pscalBundleLoadChunk(bundle, &chunk)) {
+        clikeInstallSigint();
+        VM vm;
+        initVM(&vm);
+        g_sigint_vm = &vm;
+        InterpretResult result = interpretBytecode(&vm, &chunk, globalSymbols, constGlobalSymbols, procedure_table, 0);
+        g_sigint_vm = NULL;
+        bool interrupted = vmRunWasInterrupted(&vm);
+        freeVM(&vm);
+        status = interrupted ? 128 + SIGINT : (result == INTERPRET_OK ? EXIT_SUCCESS : EXIT_FAILURE);
+    }
+    freeBytecodeChunk(&chunk);
+    pscalBundleFree(bundle);
+    clikeResetSymbolState();
+    frontendPopKind(previousKind);
+    return vmExitWithCleanup(status);
+}
+
 int main(int argc, char **argv) {
+    PscalBundle bundle;
+    int bundled = pscalBundleOpenSelf(FRONTEND_KIND_CLIKE, &bundle);
+    if (bundled < 0) return EXIT_FAILURE;
+    if (bundled > 0) return clikeRunBundle(&bundle, argc, argv);
     return clike_main(argc, argv);
 }
 #endif

@@ -37,6 +37,21 @@ This puts the `clike` binary in `<prefix>/bin`, its library modules in
 `<prefix>/share/doc/clike`. The fetched dependency (pscal-core) declares no
 install rules, so only CLike's own artifacts are installed.
 
+## One-file executables
+
+```sh
+clike --bundle prog.cl -o prog
+./prog arg1 arg2
+```
+
+`--bundle` compiles the program and writes a copy of the `clike` binary with the
+bytecode appended, instead of running it. The copy needs no compiler and no
+library modules at run time; it takes the program's arguments. This is for
+distribution, not source protection: strings in the program stay readable.
+On macOS the appended data leaves the code signature invalid under strict
+checks; the file runs, but it cannot be re-signed or notarized. Not available in the iOS app. See
+[bundled executables](https://github.com/emkey1/pscal/blob/main/Docs/bundled_executables.md).
+
 ## Test
 
 The `.cl` conformance corpus lives in [`tests/`](tests/) and runs under CTest:

@@ -829,6 +829,66 @@ else
     harness_report FAIL "clike_emit_bytecode_roundtrip" "--emit-bytecode .pbc runs under pscalvm and caches" "$details"
 fi
 
+# clike --bundle writes the program as one executable: this binary with the
+# program's bytecode after it. The copy runs from another directory with no
+# source, takes every word as a parameter (options too), exits with exit()'s status,
+# and coerces an int argument for a double parameter as a compiled run does.
+# Not in an iOS build, where --bundle is refused.
+clike_bundle_test() {
+    local work rc=0 out expected bundle_err
+    work=$(mktemp -d)
+    mkdir -p "$work/src" "$work/elsewhere"
+    cat > "$work/src/bundled.cl" <<'CL'
+void show(double x) { printf("%.1f\n", x); }
+int twice(int n) { return n * 2; }
+int main() {
+    int i;
+    printf("params %d\n", paramcount());
+    for (i = 1; i <= paramcount(); i++) printf("[%s]\n", paramstr(i));
+    printf("%d\n", twice(21));
+    show(2);
+    if (paramcount() > 0 && strcmp(paramstr(1), "stop") == 0) exit(3);
+    return 0;
+}
+CL
+    if ! bundle_err=$(cd "$work/src" && "$CLIKE_BIN" --bundle bundled.cl -o "$work/bundled" 2>&1); then
+        rm -rf "$work"
+        if printf '%s' "$bundle_err" | grep -q 'not available in the iOS app'; then
+            echo "SKIP"
+            return 0
+        fi
+        printf 'clike --bundle failed: %s\n' "$bundle_err"
+        return 1
+    fi
+    mv "$work/bundled" "$work/elsewhere/copy"
+    rm -rf "$work/src"
+    out=$(cd "$work/elsewhere" && ./copy -v "two words" 2>&1) || rc=$?
+    expected=$'params 2\n[-v]\n[two words]\n42\n2.0'
+    local issues=()
+    if [ "$rc" -ne 0 ] || [ "$out" != "$expected" ]; then
+        issues+=("exit $rc, output:\n$out")
+    fi
+    rc=0
+    (cd "$work/elsewhere" && ./copy stop >/dev/null 2>&1) || rc=$?
+    if [ "$rc" -ne 3 ]; then
+        issues+=("exit(3) gave exit $rc")
+    fi
+    rm -rf "$work"
+    if [ ${#issues[@]} -ne 0 ]; then
+        printf '%b\n' "${issues[@]}"
+        return 1
+    fi
+}
+
+if ! details=$(clike_bundle_test); then
+    harness_report FAIL "clike_bundle" "clike --bundle writes a program that runs as one file" "$details"
+elif [ "$details" = "SKIP" ]; then
+    harness_report SKIP "clike_bundle" "clike --bundle writes a program that runs as one file" "--bundle is not available in this build"
+else
+    harness_report PASS "clike_bundle" "clike --bundle writes a program that runs as one file"
+fi
+
+
 # The binary finds <dir above it>/lib/clike, from any directory. Only for this
 # repo's own build: the umbrella's iOS flavour maps host paths.
 clike_module_beside_binary_test() {
