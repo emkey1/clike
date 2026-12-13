@@ -24,6 +24,7 @@
 #include "clike/opt.h"
 #include "clike/preproc.h"
 #include "vm/vm.h"
+#include "vm/vm_native.h"
 #include "vm/vm_fx_policy.h"
 #include "ext_builtins/plugin_loader.h"
 #include "core/cache.h"
@@ -127,6 +128,8 @@ static const char *CLIKE_USAGE =
     "                                 instead of running it; <out> defaults to the source name without extension.\n"
     "     --dump-ext-builtins         List extended builtin inventory and exit.\n"
     "     --no-cache                  Compile fresh; neither read nor write cached bytecode.\n"
+    "     --native                    Translate the program to C, compile it with the system C compiler\n"
+    "                                 (cached in ~/.pscal/native_cache) and run that; the VM if it fails.\n"
     "     -O0                         Turn off compiler and VM optimizations (debugging, A/B timing); implies --no-cache.\n"
     "     --prune-cache               Remove cached bytecode whose source file is gone, then exit.\n"
     "     --verbose                 Print compilation/cache status messages.\n"
@@ -175,6 +178,7 @@ int clike_main(int argc, char **argv) {
     int no_cache_flag = 0;
     int prune_cache_flag = 0;
     int verbose_flag = 0;
+    int native_flag = 0;
     const char *path = NULL;
     int clike_params_start = 0;
 
@@ -222,6 +226,8 @@ int clike_main(int argc, char **argv) {
             gPscalOptDisabled = false;
         } else if (strcmp(argv[i], "--verbose") == 0) {
             verbose_flag = 1;
+        } else if (strcmp(argv[i], "--native") == 0) {
+            native_flag = 1;
         } else if (strncmp(argv[i], "--vm-trace-head=", 16) == 0) {
             vm_trace_head = atoi(argv[i] + 16);
         } else if (pscalFxIsCliFlag(argv[i])) {
@@ -516,6 +522,9 @@ int clike_main(int argc, char **argv) {
         vm.trace_head_instructions = 16;
     }
     g_sigint_vm = &vm;
+    if (native_flag && !gPscalOptDisabled && vm.trace_head_instructions <= 0) {
+        vmNativePrepare(&chunk, procedure_table, verbose_flag != 0);
+    }
     InterpretResult result = interpretBytecode(&vm, &chunk, globalSymbols, constGlobalSymbols, procedure_table, 0);
     g_sigint_vm = NULL;
     bool interrupted = vmRunWasInterrupted(&vm);   // Ctrl-C, not an error; on a host the run halts OK
