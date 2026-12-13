@@ -343,7 +343,7 @@ void clikeFreeStructs(void) {
 }
 
 static Token* makeIdentToken(const char *s) {
-    Token *t = (Token*)malloc(sizeof(Token));
+    Token *t = (Token*)calloc(1, sizeof(Token));
     t->type = TOKEN_IDENTIFIER;
     t->value = strdup(s);
     t->length = t->value ? strlen(t->value) : 0;
