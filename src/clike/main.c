@@ -126,6 +126,8 @@ static const char *CLIKE_USAGE =
     "     --emit-bytecode <out.pbc>   Compile to a bytecode file for pscalvm and exit (no execution).\n"
     "     --bundle [-o <out>]         Write the program as one executable (this frontend plus its bytecode)\n"
     "                                 instead of running it; <out> defaults to the source name without extension.\n"
+    "     --build [-o <out>]          As --bundle, and the program translated to C and compiled with the system\n"
+    "                                 C compiler goes in too; the executable runs that, with no compiler needed.\n"
     "     --dump-ext-builtins         List extended builtin inventory and exit.\n"
     "     --no-cache                  Compile fresh; neither read nor write cached bytecode.\n"
     "     --native                    Translate the program to C, compile it with the system C compiler\n"
@@ -179,6 +181,7 @@ int clike_main(int argc, char **argv) {
     int prune_cache_flag = 0;
     int verbose_flag = 0;
     int native_flag = 0;
+    int build_flag = 0;
     const char *path = NULL;
     int clike_params_start = 0;
 
@@ -228,6 +231,9 @@ int clike_main(int argc, char **argv) {
             verbose_flag = 1;
         } else if (strcmp(argv[i], "--native") == 0) {
             native_flag = 1;
+        } else if (strcmp(argv[i], "--build") == 0) {
+            bundle_flag = 1;
+            build_flag = 1;
         } else if (strncmp(argv[i], "--vm-trace-head=", 16) == 0) {
             vm_trace_head = atoi(argv[i] + 16);
         } else if (pscalFxIsCliFlag(argv[i])) {
@@ -268,7 +274,7 @@ int clike_main(int argc, char **argv) {
     }
 
     if (bundle_out && !bundle_flag) {
-        fprintf(stderr, "Error: -o names the output of --bundle.\n");
+        fprintf(stderr, "Error: -o names the output of --bundle or --build.\n");
         CLIKE_RETURN(EXIT_FAILURE);
     }
     if (bundle_flag) {
@@ -453,6 +459,20 @@ int clike_main(int argc, char **argv) {
             }
             if (bundle_out && !pscalBundleWrite(bundle_out, path, &chunk, NULL, 0)) {
                 saved = false;
+            } else if (bundle_out && build_flag) {
+                /* --build: link as loading the bundle will, translate, compile, append. */
+                char link_err[256], lib[4096 + 64];
+                if (gPscalOptDisabled) {
+                    fprintf(stderr, "--build: -O0 is not supported yet; use --bundle\n");
+                    saved = false;
+                } else if (!pscalLinkGlobalSlots(&chunk, link_err, sizeof(link_err))) {
+                    fprintf(stderr, "--build: failed to link global slots: %s\n", link_err);
+                    saved = false;
+                } else {
+                    saved = vmNativeBuildLibrary(&chunk, procedure_table, verbose_flag != 0, lib, sizeof(lib)) &&
+                            pscalBundleAttachNative(bundle_out, lib);
+                }
+                if (!saved) unlink(bundle_out);
             }
             free(bundle_default_out);
             freeBytecodeChunk(&chunk);
@@ -555,6 +575,12 @@ static int clikeRunBundle(PscalBundle *bundle, int argc, char **argv) {
     initBytecodeChunk(&chunk);
     int status = EXIT_FAILURE;
     if (pscalBundleLoadChunk(bundle, &chunk)) {
+        if (bundle->native_size > 0) {
+            char err[512];
+            if (!vmNativeAttachEmbedded(&chunk, bundle->native_data, bundle->native_size, err, sizeof(err))) {
+                fprintf(stderr, "%s: %s; running in the VM.\n", argv[0], err);
+            }
+        }
         clikeInstallSigint();
         VM vm;
         initVM(&vm);
