@@ -153,12 +153,12 @@ int main() {
     printf("Set RUN_NET_TESTS=1 to run this demo.\n");
     return 0;
   }
-  const char* url = getenv("URL"); if (!url) url = "https://example.com";
-  const char* pin = getenv("PIN_SHA256");
+  str url = getenv("URL"); if (strlen(url) == 0) url = "https://example.com";
+  str pin = getenv("PIN_SHA256");
   int s = httpsession();
   httpsetoption(s, "tls_min", 12);
   httpsetoption(s, "alpn", 1);
-  if (pin && pin[0]) httpsetoption(s, "pin_sha256", pin);
+  if (strlen(pin) > 0) httpsetoption(s, "pin_sha256", pin);
   mstream out = mstreamcreate();
   int code = httprequest(s, "GET", url, NULL, out);
   printf("status=%d err=%d msg=%s\n", code, httperrorcode(s), httplasterror(s));
