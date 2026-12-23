@@ -14,6 +14,7 @@
 #include "compiler/bytecode.h"
 #include "compiler/bytecode_link.h"
 #include "compiler/compiler.h"
+#include "compiler/explore.h"
 #include "ast/ast.h"
 #include "clike/parser.h"
 #include "clike/translate.h"
@@ -128,6 +129,8 @@ static const char *CLIKE_USAGE =
     "                                 instead of running it; <out> defaults to the source name without extension.\n"
     "     --build [-o <out>]          As --bundle, and the program translated to C and compiled with the system\n"
     "                                 C compiler goes in too; the executable runs that, with no compiler needed.\n"
+    "     --explore=FILE              Write every step of the compile to FILE as JSON (tokens, trees,\n"
+    "                                 bytecode; \"-\" for standard output) and exit (no execution).\n"
     "     --dump-ext-builtins         List extended builtin inventory and exit.\n"
     "     --no-cache                  Compile fresh; neither read nor write cached bytecode.\n"
     "     --native                    Translate the program to C, compile it with the system C compiler\n"
@@ -146,6 +149,42 @@ static const char *CLIKE_USAGE =
 
 static const char *const kClikeCompilerId = "clike";
 
+// For --explore: the tokens, which the parser takes as it goes, and CLike's own tree.
+static void exploreTokens(const char *source) {
+    ClikeLexer lexer;
+    clikeInitLexer(&lexer, source);
+    pscalExploreTokensBegin();
+    for (ClikeToken token = clikeNextToken(&lexer); token.type != CLIKE_TOKEN_EOF; token = clikeNextToken(&lexer)) {
+        const char *kind = clikeTokenTypeToString(token.type);
+        // A literal's lexeme starts after its quote.
+        int at = (int)(token.lexeme - source);
+        if (token.type == CLIKE_TOKEN_STRING || token.type == CLIKE_TOKEN_CHAR_LITERAL) at--;
+        pscalExploreToken(token.line, token.column, at, lexer.pos - at, strncmp(kind, "TOKEN_", 6) == 0 ? kind + 6 : kind);
+    }
+    pscalExploreTokensEnd();
+}
+
+static void exploreNode(const ASTNodeClike *node, const char *role) {
+    if (!node) return;
+    const char *type = node->is_array ? "ARRAY"
+        : node->var_type == TYPE_UNKNOWN || node->var_type == TYPE_VOID ? NULL : varTypeToString(node->var_type);
+    pscalExploreNodeBegin(clikeNodeTypeToString(node->type), role, node->token.line, node->token.column,
+                          node->token.lexeme, node->token.lexeme && node->token.length > 0 ? (size_t)node->token.length : 0, type);
+    exploreNode(node->left, "left");
+    exploreNode(node->right, "right");
+    exploreNode(node->third, "third");
+    for (int i = 0; node->array_dim_exprs && i < node->dim_count; i++) exploreNode(node->array_dim_exprs[i], "dimension");
+    for (int i = 0; i < node->child_count; i++) exploreNode(node->children[i], NULL);
+    pscalExploreNodeEnd();
+}
+
+static void exploreTree(const char *stage, const ASTNodeClike *root) {
+    if (!pscalExploreActive()) return;
+    pscalExploreTreeBegin(stage);
+    exploreNode(root, NULL);
+    pscalExploreTreeEnd();
+}
+
 static void freeImportPaths(char **paths, int count) {
     if (!paths) return;
     for (int i = 0; i < count; ++i) free(paths[i]);
@@ -162,6 +201,7 @@ int clike_main(int argc, char **argv) {
 #define CLIKE_RETURN(value)            \
     do {                               \
         int __clike_rc = (value);      \
+        pscalExploreClose(__clike_rc == EXIT_SUCCESS); \
         frontendPopKind(previousKind); \
         return __clike_rc;             \
     } while (0)
@@ -172,6 +212,7 @@ int clike_main(int argc, char **argv) {
     int dump_bytecode_flag = 0;
     int dump_bytecode_only_flag = 0;
     const char *emit_bytecode_path = NULL;
+    const char *explore_out = NULL;
     int bundle_flag = 0;
     const char *bundle_out = NULL;
     char *bundle_default_out = NULL;
@@ -215,6 +256,9 @@ int clike_main(int argc, char **argv) {
             bundle_flag = 1;
         } else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             bundle_out = argv[++i];
+        } else if (strncmp(argv[i], "--explore=", 10) == 0) {
+            explore_out = argv[i] + 10;
+            no_cache_flag = 1;
         } else if (strcmp(argv[i], "--dump-ext-builtins") == 0) {
             dump_ext_builtins_flag = 1;
         } else if (strcmp(argv[i], "--prune-cache") == 0) {
@@ -309,9 +353,19 @@ int clike_main(int argc, char **argv) {
 #endif
     char *pre_src = clikePreprocess(src, path, defines, define_count);
 
+    if (explore_out) {
+        if (!pscalExploreOpen(explore_out, "clike", path, pre_src ? pre_src : src)) {
+            free(pre_src);
+            free(src);
+            CLIKE_RETURN(EXIT_FAILURE);
+        }
+        exploreTokens(pre_src ? pre_src : src);
+    }
+
     ParserClike parser; initParserClike(&parser, pre_src ? pre_src : src);
     ASTNodeClike *prog = parseProgramClike(&parser);
     freeParserClike(&parser);
+    exploreTree("parsed", prog);
 
     if (!verifyASTClikeLinks(prog, NULL)) {
         fprintf(stderr, "AST verification failed after parsing.\n");
@@ -339,6 +393,7 @@ int clike_main(int argc, char **argv) {
     initSymbolSystemClike();
     clikeRegisterBuiltins();
     analyzeSemanticsClike(prog, path);
+    exploreTree("checked", prog);
 
     if (!verifyASTClikeLinks(prog, NULL)) {
         fprintf(stderr, "AST verification failed after semantic analysis.\n");
@@ -361,6 +416,7 @@ int clike_main(int argc, char **argv) {
         CLIKE_RETURN(clike_error_count > 255 ? 255 : clike_error_count);
     }
     prog = optimizeClikeAST(prog);
+    exploreTree("optimized", prog);
 
     if (!verifyASTClikeLinks(prog, NULL)) {
         fprintf(stderr, "AST verification failed after optimization.\n");
@@ -433,6 +489,7 @@ int clike_main(int argc, char **argv) {
          * bytecode compiler, mirroring the Rea front end. */
         shared_ast = translateClikeToShared(prog);
         annotateTypes(shared_ast, NULL, shared_ast);
+        pscalExploreTree("shared", shared_ast);
         if (!compileASTToBytecode(shared_ast, &chunk)) {
             fprintf(stderr, "Compilation failed with errors. Program not executed.\n");
             freeBytecodeChunk(&chunk);
@@ -521,6 +578,10 @@ int clike_main(int argc, char **argv) {
         }
     }
 
+    if (pscalExploreActive()) {
+        pscalExploreCode(&chunk, procedure_table);
+        dump_bytecode_only_flag = 1;
+    }
     if (dump_bytecode_only_flag) {
         // Cleanup and exit without executing
         freeBytecodeChunk(&chunk);

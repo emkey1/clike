@@ -360,3 +360,40 @@ bool verifyASTClikeLinks(ASTNodeClike *node, ASTNodeClike *expectedParent) {
     }
     return links_ok;
 }
+
+const char *clikeNodeTypeToString(ASTNodeTypeClike type) {
+    switch (type) {
+        case TCAST_PROGRAM: return "PROGRAM";
+        case TCAST_VAR_DECL: return "VAR_DECL";
+        case TCAST_FUN_DECL: return "FUN_DECL";
+        case TCAST_PARAM: return "PARAM";
+        case TCAST_COMPOUND: return "COMPOUND";
+        case TCAST_IF: return "IF";
+        case TCAST_WHILE: return "WHILE";
+        case TCAST_FOR: return "FOR";
+        case TCAST_DO_WHILE: return "DO_WHILE";
+        case TCAST_SWITCH: return "SWITCH";
+        case TCAST_CASE: return "CASE";
+        case TCAST_BREAK: return "BREAK";
+        case TCAST_CONTINUE: return "CONTINUE";
+        case TCAST_RETURN: return "RETURN";
+        case TCAST_EXPR_STMT: return "EXPR_STMT";
+        case TCAST_ASSIGN: return "ASSIGN";
+        case TCAST_BINOP: return "BINOP";
+        case TCAST_UNOP: return "UNOP";
+        case TCAST_TERNARY: return "TERNARY";
+        case TCAST_NUMBER: return "NUMBER";
+        case TCAST_STRING: return "STRING";
+        case TCAST_IDENTIFIER: return "IDENTIFIER";
+        case TCAST_ARRAY_ACCESS: return "ARRAY_ACCESS";
+        case TCAST_MEMBER: return "MEMBER";
+        case TCAST_ADDR: return "ADDR";
+        case TCAST_DEREF: return "DEREF";
+        case TCAST_SIZEOF: return "SIZEOF";
+        case TCAST_CALL: return "CALL";
+        case TCAST_STRUCT_DECL: return "STRUCT_DECL";
+        case TCAST_THREAD_SPAWN: return "THREAD_SPAWN";
+        case TCAST_THREAD_JOIN: return "THREAD_JOIN";
+    }
+    return "?";
+}

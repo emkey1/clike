@@ -68,6 +68,7 @@ void setThirdClike(ASTNodeClike *parent, ASTNodeClike *child);
 bool verifyASTClikeLinks(ASTNodeClike *node, ASTNodeClike *expectedParent);
 void freeASTClike(ASTNodeClike *node);
 void dumpASTClikeJSON(ASTNodeClike *node, FILE *out);
+const char *clikeNodeTypeToString(ASTNodeTypeClike type);
 
 // Threading helpers
 ASTNodeClike *newThreadSpawnClike(ASTNodeClike *call);

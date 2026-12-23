@@ -44,6 +44,7 @@ static char advance(ClikeLexer *lexer) {
 static bool match(ClikeLexer *lexer, char expected) {
     if (peek(lexer) != expected) return false;
     lexer->pos++;
+    lexer->column++;
     return true;
 }
 
