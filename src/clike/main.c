@@ -15,6 +15,7 @@
 #include "compiler/bytecode_link.h"
 #include "compiler/compiler.h"
 #include "compiler/explore.h"
+#include "vm/step.h"
 #include "ast/ast.h"
 #include "clike/parser.h"
 #include "clike/translate.h"
@@ -131,6 +132,8 @@ static const char *CLIKE_USAGE =
     "                                 C compiler goes in too; the executable runs that, with no compiler needed.\n"
     "     --explore=FILE              Write every step of the compile to FILE as JSON (tokens, trees,\n"
     "                                 bytecode; \"-\" for standard output) and exit (no execution).\n"
+    "     --step=FILE                 Write the VM's state to FILE as JSON before each instruction it stops at.\n"
+    "     --step-from=FILE            Take how far to go next from FILE: step, line, over, out, run, ...\n"
     "     --dump-ext-builtins         List extended builtin inventory and exit.\n"
     "     --no-cache                  Compile fresh; neither read nor write cached bytecode.\n"
     "     --native                    Translate the program to C, compile it with the system C compiler\n"
@@ -232,6 +235,7 @@ int clike_main(int argc, char **argv) {
     int dump_bytecode_only_flag = 0;
     const char *emit_bytecode_path = NULL;
     const char *explore_out = NULL;
+    pscalStepReset();
     int bundle_flag = 0;
     const char *bundle_out = NULL;
     char *bundle_default_out = NULL;
@@ -277,6 +281,8 @@ int clike_main(int argc, char **argv) {
             bundle_out = argv[++i];
         } else if (strncmp(argv[i], "--explore=", 10) == 0) {
             explore_out = argv[i] + 10;
+            no_cache_flag = 1;
+        } else if (pscalStepOption(argv[i])) {
             no_cache_flag = 1;
         } else if (strcmp(argv[i], "--dump-ext-builtins") == 0) {
             dump_ext_builtins_flag = 1;
@@ -621,11 +627,13 @@ int clike_main(int argc, char **argv) {
     } else if ((pre_src && strstr(pre_src, "trace on")) || (src && strstr(src, "trace on"))) {
         vm.trace_head_instructions = 16;
     }
+    bool step_ready = pscalStepAttach(&vm);
     g_sigint_vm = &vm;
     if (native_flag && !gPscalOptDisabled && vm.trace_head_instructions <= 0) {
         vmNativePrepare(&chunk, procedure_table, verbose_flag != 0);
     }
-    InterpretResult result = interpretBytecode(&vm, &chunk, globalSymbols, constGlobalSymbols, procedure_table, 0);
+    InterpretResult result = !step_ready ? INTERPRET_COMPILE_ERROR :
+        interpretBytecode(&vm, &chunk, globalSymbols, constGlobalSymbols, procedure_table, 0);
     g_sigint_vm = NULL;
     bool interrupted = vmRunWasInterrupted(&vm);   // Ctrl-C, not an error; on a host the run halts OK
     freeVM(&vm);
