@@ -1,0 +1,11 @@
+a "b" c
+"whole"
+" 1
+\ 1
+\" 2
+ends in \ | next
+one "two" three\
+" // not a comment " /* nor this */
+'\""
+39 92 34 34
+same
