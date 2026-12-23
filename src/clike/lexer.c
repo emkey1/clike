@@ -130,7 +130,9 @@ static ClikeToken numberToken(ClikeLexer *lexer, const char *start, int column) 
 static ClikeToken stringToken(ClikeLexer *lexer, const char *start, int column) {
     advance(lexer); // consume opening quote
     while (peek(lexer) != '"' && peek(lexer) != '\0') {
-        advance(lexer);
+        // A backslash takes the next character with it, so \" does not end the
+        // string and \\" does. The translator turns the escapes into characters.
+        if (advance(lexer) == '\\' && peek(lexer) != '\0') advance(lexer);
     }
     ptrdiff_t span = (&lexer->src[lexer->pos] - start) - 1;
     int length = clampPtrdiffToInt(span);
@@ -140,8 +142,9 @@ static ClikeToken stringToken(ClikeLexer *lexer, const char *start, int column) 
 
 static ClikeToken charToken(ClikeLexer *lexer, const char *start, int column) {
     advance(lexer); // consume opening quote
-    char c = advance(lexer);
-    if (c == '\\') {
+    // The source can end inside the literal: never step past its last byte.
+    char c = peek(lexer) != '\0' ? advance(lexer) : '\0';
+    if (c == '\\' && peek(lexer) != '\0') {
         char esc = advance(lexer);
         switch (esc) {
             case 'n': c = '\n'; break;
