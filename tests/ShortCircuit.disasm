@@ -88,7 +88,7 @@ Offset Line Opcode           Operand  Value / Target (Args)
 0195    | CALL_HOST           3 (ID: 3)
 0197    | POP
 0198   10 CONST_0
-0199   11 RETURN
+0199    | RETURN
 0200    4 GET_LOCAL           0 (slot)
 0202    | RETURN
 0203    0 CALL_USER_PROC      20 'main' @0055 (0 args)

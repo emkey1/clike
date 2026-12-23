@@ -164,12 +164,31 @@ static void exploreTokens(const char *source) {
     pscalExploreTokensEnd();
 }
 
+/* Whether its token is what the node is about, and not only where it starts. */
+static bool exploreHasText(const ASTNodeClike *node) {
+    switch (node->type) {
+        case TCAST_PROGRAM: case TCAST_COMPOUND: case TCAST_IF: case TCAST_WHILE: case TCAST_FOR: case TCAST_DO_WHILE:
+        case TCAST_SWITCH: case TCAST_BREAK: case TCAST_CONTINUE: case TCAST_RETURN: case TCAST_EXPR_STMT:
+            return false;
+        case TCAST_PARAM: return node->left || node->right; // not the list of them
+        default: return node->token.length > 0;
+    }
+}
+
 static void exploreNode(const ASTNodeClike *node, const char *role) {
     if (!node) return;
     const char *type = node->is_array ? "ARRAY"
         : node->var_type == TYPE_UNKNOWN || node->var_type == TYPE_VOID ? NULL : varTypeToString(node->var_type);
-    pscalExploreNodeBegin(clikeNodeTypeToString(node->type), role, node->token.line, node->token.column,
-                          node->token.lexeme, node->token.lexeme && node->token.length > 0 ? (size_t)node->token.length : 0, type);
+    const char *text = exploreHasText(node) ? node->token.lexeme : NULL;
+    size_t length = text ? (size_t)node->token.length : 0;
+    char folded[64];
+    if (!text && node->type == TCAST_NUMBER) { // the optimizer's, with a value and no spelling
+        bool real = node->var_type == TYPE_FLOAT || node->var_type == TYPE_DOUBLE || node->var_type == TYPE_LONG_DOUBLE;
+        length = (size_t)(real ? snprintf(folded, sizeof(folded), "%g", node->token.float_val)
+                               : snprintf(folded, sizeof(folded), "%lld", node->token.int_val));
+        text = folded;
+    }
+    pscalExploreNodeBegin(clikeNodeTypeToString(node->type), role, node->token.line, node->token.column, text, length, type);
     exploreNode(node->left, "left");
     exploreNode(node->right, "right");
     exploreNode(node->third, "third");
