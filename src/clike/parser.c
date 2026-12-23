@@ -782,8 +782,8 @@ static ASTNodeClike* param(ParserClike *p) {
 }
 
 static ASTNodeClike* compoundStmt(ParserClike *p) {
-    expectToken(p, CLIKE_TOKEN_LBRACE, "{");
     ASTNodeClike *node = newASTNodeClike(TCAST_COMPOUND, p->current);
+    expectToken(p, CLIKE_TOKEN_LBRACE, "{");
     while (p->current.type != CLIKE_TOKEN_RBRACE && p->current.type != CLIKE_TOKEN_EOF) {
         if (p->current.type == CLIKE_TOKEN_STRUCT) {
             advanceParser(p);
@@ -840,7 +840,7 @@ static ASTNodeClike* compoundStmt(ParserClike *p) {
     return node;
 }
 
-static ASTNodeClike* statement(ParserClike *p) {
+static ASTNodeClike* anyStatement(ParserClike *p) {
     switch (p->current.type) {
         case CLIKE_TOKEN_IF: return ifStatement(p);
         case CLIKE_TOKEN_WHILE: return whileStatement(p);
@@ -854,6 +854,14 @@ static ASTNodeClike* statement(ParserClike *p) {
         case CLIKE_TOKEN_LBRACE: return compoundStmt(p);
         default: return expressionStatement(p);
     }
+}
+
+/* A statement's place is where it starts, which its node is made too late to know. */
+static ASTNodeClike* statement(ParserClike *p) {
+    ClikeToken start = p->current;
+    ASTNodeClike *node = anyStatement(p);
+    if (node) node->token = start;
+    return node;
 }
 
 static ASTNodeClike* ifStatement(ParserClike *p) {
@@ -994,9 +1002,9 @@ static ASTNodeClike* switchStatement(ParserClike *p) {
         addChildClike(node, br);
     }
     if (p->current.type == CLIKE_TOKEN_DEFAULT) {
+        ASTNodeClike *defBlock = newASTNodeClike(TCAST_COMPOUND, p->current);
         advanceParser(p);
         expectToken(p, CLIKE_TOKEN_COLON, ":");
-        ASTNodeClike *defBlock = newASTNodeClike(TCAST_COMPOUND, p->current);
         while (p->current.type != CLIKE_TOKEN_RBRACE &&
                p->current.type != CLIKE_TOKEN_EOF) {
             ASTNodeClike *stmt = statement(p);
