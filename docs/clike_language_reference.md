@@ -236,6 +236,8 @@ Strings are edited with functions that return a new string; positions count from
 
 `getenv(name)` reads an environment variable and `realtimeclock()` gives the time in seconds, for measuring how long something takes.
 
+`systeminfo()` describes the machine as `key=value` lines: the OS and architecture, CPU counts, kinds and speeds, memory, NUMA nodes and GPUs. `systeminfo("cpu.logical")` returns one value as a string, `""` for a key the machine does not have, so a program can size its work to the machine. The keys are listed in pscal-core's `docs/pscal_vm_builtins.md`, and `examples/base/SystemInfoDemo` turns them into a work plan. `--deny sys` refuses it.
+
 C's string comparisons and error text: `strcmp(a, b)` and `strcasecmp(a, b)` (the latter ignoring case) return a negative number, 0 or a positive number as `a` sorts before, equal to or after `b`, and `strerror(code)` gives the text of an `errno` value. A program that defines its own `strcmp`, `strlen` or other C name keeps it.
 
 Also shared with Pascal (Free Pascal's names and meanings):
