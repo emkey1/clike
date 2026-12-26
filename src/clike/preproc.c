@@ -154,8 +154,10 @@ static void removeDefine(Preprocessor *pp, const char *name) {
 // What follows the directive's word on its line, without the blanks and the comment around it.
 static char *directiveArgument(const char *start, const char *end) {
     while (start < end && isspace((unsigned char)*start)) start++;
+    bool quoted = false;
     for (const char *c = start; c + 1 < end; c++) {
-        if (c[0] == '/' && (c[1] == '/' || c[1] == '*')) {
+        if (*c == '"') quoted = !quoted;
+        if (!quoted && c[0] == '/' && (c[1] == '/' || c[1] == '*')) {
             end = c;
             break;
         }
@@ -233,10 +235,41 @@ static void includeFile(Preprocessor *pp, const char *arg, const char *dir, cons
     free(name);
 }
 
+typedef enum { IN_CODE, IN_COMMENT, IN_STRING } Inside;
+
+// What a line that starts inside `in` leaves open for the next one, which is no directive then.
+static Inside openAtEnd(const char *c, const char *end, Inside in) {
+    for (; c < end; c++) {
+        char next = c + 1 < end ? c[1] : '\0';
+        if (in == IN_COMMENT) {
+            if (*c == '*' && next == '/') {
+                in = IN_CODE;
+                c++;
+            }
+        } else if (in == IN_STRING) {
+            if (*c == '\\') c++;
+            else if (*c == '"') in = IN_CODE;
+        } else if (*c == '/' && next == '/') {
+            break;
+        } else if (*c == '/' && next == '*') {
+            in = IN_COMMENT;
+            c++;
+        } else if (*c == '"') {
+            in = IN_STRING;
+        } else if (*c == '\'') {
+            const char *close = c + 1; // A character constant ends on its line
+            while (close < end && *close != '\'') close += *close == '\\' ? 2 : 1;
+            if (close < end) c = close;
+        }
+    }
+    return in;
+}
+
 static void preprocessText(Preprocessor *pp, const char *source, const char *dir, const char *file, int depth) {
     Conditional stack[MAX_CONDITIONAL_DEPTH];
     int top = 0;
     bool active = true;
+    Inside in = IN_CODE;
     int line = 0;
 
     for (const char *p = source; *p;) {
@@ -249,7 +282,10 @@ static void preprocessText(Preprocessor *pp, const char *source, const char *dir
         const char *c = start;
         while (c < end && (*c == ' ' || *c == '\t')) c++;
         bool keep = active;
-        if (c < end && *c == '#') {
+        Inside before = in;
+        in = openAtEnd(start, end, before);
+        if (in == IN_STRING && !active) in = IN_CODE; // Left out text may hold a lone quote
+        if (before == IN_CODE && c < end && *c == '#') {
             c++;
             while (c < end && (*c == ' ' || *c == '\t')) c++;
             char word[16];
@@ -300,6 +336,7 @@ static void preprocessText(Preprocessor *pp, const char *source, const char *dir
             free(arg);
         }
         if (keep) sbAppend(&pp->out, start, (size_t)(end - start));
+        else if (active && before == IN_CODE && in == IN_COMMENT) sbAppend(&pp->out, "/*", 2);
         if (*end == '\n') sbAppend(&pp->out, "\n", 1);
     }
     if (top > 0) preprocError(file, stack[top - 1].line, "this #ifdef has no #endif", NULL);

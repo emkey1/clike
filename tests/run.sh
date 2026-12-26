@@ -841,11 +841,13 @@ done
 shopt -u nullglob
 
 # Programs with what they write or how they are refused, one text file each. CLIKE_C_WAYS=vm,cache,native,build
-# runs them translated to C as well, which needs a C compiler and more time.
-for programs in c_programs c_files c_refused; do
+# runs them translated to C as well, which needs a C compiler and more time. Those about numbers always are.
+for programs in c_programs c_files c_refused c_numbers; do
     description="The programs of $programs.txt behave as recorded"
+    ways="${CLIKE_C_WAYS:-vm,cache}"
+    [ "$programs" != c_numbers ] || ways="${CLIKE_C_WAYS:-vm,cache,native}"
     if details=$(python3 "$TESTS_DIR/tools/c_programs.py" "$CLIKE_BIN" "$TESTS_DIR/$programs.txt" \
-                         --ways "${CLIKE_C_WAYS:-vm,cache}" 2>&1); then
+                         --ways "$ways" 2>&1); then
         harness_report PASS "clike_$programs" "$description"
     else
         harness_report FAIL "clike_$programs" "$description" "$details"

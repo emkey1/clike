@@ -5,14 +5,20 @@
 #include "core/utils.h"
 #include <stdlib.h>
 
-static bool realConstant(const ASTNodeClike *n, double *out) {
+// As an operand beside a real of `type`: rounded to it, once.
+static bool realConstant(const ASTNodeClike *n, VarType type, double *out) {
+    bool single = type == TYPE_FLOAT;
     long long value;
     if (n->type == TCAST_NUMBER && clikeIsReal(&n->ctype)) {
-        *out = n->token.float_val;
-        return true;
+        *out = single ? (float)n->token.float_val : n->token.float_val;
+    } else if (!clikeConstValue(n, &value)) {
+        return false;
+    } else if (n->ctype.base == TYPE_UINT64) {
+        unsigned long long whole = (unsigned long long)value;
+        *out = single ? (float)whole : (double)whole;
+    } else {
+        *out = single ? (float)value : (double)value;
     }
-    if (!clikeConstValue(n, &value)) return false;
-    *out = n->ctype.base == TYPE_UINT64 ? (double)(unsigned long long)value : (double)value;
     return true;
 }
 
@@ -30,14 +36,12 @@ static void becomeReal(ASTNodeClike *n, double value) {
 static void foldReal(ASTNodeClike *n) {
     double a, b, result;
     VarType type = n->ctype.base;
-    if (!clikeIsReal(&n->ctype) || type == TYPE_LONG_DOUBLE || !realConstant(n->left, &a)) return;
-    if (type == TYPE_FLOAT) a = (float)a;
+    if (!clikeIsReal(&n->ctype) || type == TYPE_LONG_DOUBLE || !realConstant(n->left, type, &a)) return;
     if (n->type == TCAST_UNOP) {
         if (n->token.type == CLIKE_TOKEN_MINUS) becomeReal(n, -a);
         return;
     }
-    if (!realConstant(n->right, &b)) return;
-    if (type == TYPE_FLOAT) b = (float)b;
+    if (!realConstant(n->right, type, &b)) return;
     switch (n->token.type) {
         case CLIKE_TOKEN_PLUS: result = a + b; break;
         case CLIKE_TOKEN_MINUS: result = a - b; break;

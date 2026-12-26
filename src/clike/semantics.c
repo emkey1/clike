@@ -86,13 +86,13 @@ static VarType builtinReturnType(const char* name) {
     static const char *const doubleFuncs[] = {
         "cos", "sin", "tan", "ln", "exp", "real", "cosh", "sinh", "tanh",
         "cotan", "arccos", "arcsin", "arctan", "atan2", "double", "todouble",
-        "realtimeclock"
+        "realtimeclock", "sqrt"
     };
     if (builtinMatches(name, doubleFuncs, sizeof(doubleFuncs) / sizeof(doubleFuncs[0]))) {
         return TYPE_DOUBLE;
     }
 
-    static const char *const longDoubleFuncs[] = { "sqrt", "chudnovsky" };
+    static const char *const longDoubleFuncs[] = { "chudnovsky" };
     if (builtinMatches(name, longDoubleFuncs, sizeof(longDoubleFuncs) / sizeof(longDoubleFuncs[0]))) {
         return TYPE_LONG_DOUBLE;
     }

@@ -1609,6 +1609,28 @@ int main() {
 ===
 one two three
 
+## directives in a comment
+/* An example:
+#include "nothere.h"
+#ifdef NEVER
+*/
+#ifdef NEVER
+/* the end of it is not here:
+#endif
+*/
+int main() { return don't; }
+#endif /* but here, and this comment runs on
+#include "nothere.h" */
+int main() {
+  const char *a = "/*"; char b = '"'; // /*
+#ifndef NEVER
+  printf("%s %c\n", a, b);
+#endif
+  return 0;
+}
+===
+/* "
+
 ## comments
 int main() { /* a * b / c */
   int x = 1; // end
@@ -2263,10 +2285,12 @@ int main() {
   struct P p;
   printf("%d %d %d %d %d %d\n", (int)sizeof(a), (int)sizeof(c), (int)sizeof d, (int)sizeof(l),
          (int)sizeof(int), (int)sizeof(p));
+  printf("%d %d %d\n", (int)sizeof(sqrt(d)), (int)sizeof(sin(d)), (int)sizeof(1.0f * a[0]));
   return 0;
 }
 ===
 40 1 8 8 4 8
+8 8 4
 
 ## char arith
 int main() {

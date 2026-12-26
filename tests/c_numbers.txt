@@ -1,0 +1,243 @@
+Programs about numbers, in the same form as c_programs.txt. These always run translated to C as well.
+
+## integers beside a float are rounded once
+struct Pair {
+  float f;
+  double d;
+};
+float g;
+float takes(float x) { return x; }
+float gives(long i) { return i; }
+float givesUnsigned(uint64 u) { return u; }
+int main() {
+  float s = 0;
+  int k = 16777217;
+  long i = 1152921573326323713;
+  uint64 u = 9223372586610589697UL;
+  float a[2];
+  struct Pair p;
+  float* q = &s;
+  printf("%.0f %.0f %.0f\n", s + i, s - i, i - s);
+  s = 1;
+  printf("%.0f %.0f %.0f %.0f\n", s * u, u * s, u - s, u / s);
+  g = i;
+  printf("%.0f", g);
+  g = u;
+  printf(" %.0f\n", g);
+  s = i;
+  printf("%.0f", s);
+  s = u;
+  printf(" %.0f\n", s);
+  a[0] = i;
+  a[1] = u;
+  printf("%.0f %.0f\n", a[0], a[1]);
+  p.f = i;
+  printf("%.0f\n", p.f);
+  *q = i;
+  printf("%.0f\n", s);
+  printf("%.0f %.0f\n", takes(i), takes(u));
+  printf("%.0f %.0f\n", gives(i), givesUnsigned(u));
+  printf("%.0f %.0f\n", (float)i, (float)u);
+  s = 0;
+  s += u;
+  printf("%.0f\n", s);
+  s = 16777216;
+  s += k;
+  printf("%.0f\n", s);
+  printf("%.0f %.0f\n", 1.0f * 1152921573326323713, 0.0f + 9223372586610589697UL);
+  s = i;
+  printf("%d %d %d\n", s == i, s < i, s > i);
+  return 0;
+}
+===
+1152921642045800448 -1152921642045800448 1152921642045800448
+9223373136366403584 9223373136366403584 9223373136366403584 9223373136366403584
+1152921642045800448 9223373136366403584
+1152921642045800448 9223373136366403584
+1152921642045800448 9223373136366403584
+1152921642045800448
+1152921642045800448
+1152921642045800448 9223373136366403584
+1152921642045800448 9223373136366403584
+1152921642045800448 9223373136366403584
+9223373136366403584
+33554432
+1152921642045800448 9223373136366403584
+1 0 0
+
+## integers beside a double are made a double first
+int main() {
+  double d = 9007199254740992.0;
+  long j = 9007199254740993;
+  uint64 u = 18446744073709551615UL;
+  double small = 0.0001220703125000001;
+  printf("%.0f %.0f %.0f\n", d - j, j - d, d * 1 - j);
+  printf("%d %d %d\n", d == j, d < j, j > d);
+  printf("%.0f %.0f %.17g\n", u - 18446744073709551616.0, u / 2.0, 1 / (d + j));
+  small = small + 1;
+  printf("%.17g\n", small);
+  double sum = 0;
+  for (int n = 1; n <= 20; n++) sum += j * n;
+  printf("%.0f\n", sum);
+  return 0;
+}
+===
+0 0 0
+1 0 0
+0 9223372036854775808 5.5511151231257827e-17
+1.0001220703125
+1891511843495608320
+
+## a whole-number constant beside a float is rounded once
+float takes(float x) { return x; }
+float gives() { return 1152921573326323713; }
+int main() {
+  float s = 1;
+  float a[2]; a[0] = 1152921573326323713; a[1] = 9223372586610589697UL;
+  printf("%.0f %.0f %.0f\n", s * 1152921573326323713, 1152921573326323713 * s, s + 1152921573326323713);
+  printf("%d %d\n", s < 1152921573326323713, 1152921642045800448.0f == 1152921573326323713);
+  s = 1152921642045800448.0f;
+  printf("%d %d\n", s == 1152921573326323713, s > 1152921573326323713);
+  printf("%.0f %.0f %.0f %.0f\n", takes(1152921573326323713), gives(), a[0], a[1]);
+  s = 1152921573326323713; printf("%.0f\n", s);
+  s += 1152921573326323713; printf("%.0f\n", s);
+  s = 1; s *= 1152921573326323713; printf("%.0f\n", s);
+  s = 1; s = s > 0 ? 1152921573326323713 : s; printf("%.0f\n", s);
+  printf("%.0f\n", (float)1152921573326323713);
+  return 0;
+}
+===
+1152921642045800448 1152921642045800448 1152921642045800448
+1 1
+1 0
+1152921642045800448 1152921642045800448 1152921642045800448 9223373136366403584
+1152921642045800448
+2305843284091600896
+1152921642045800448
+1152921642045800448
+1152921642045800448
+
+## a float with every operator, operand and target
+struct Cell {
+  float f;
+  double d;
+};
+int count(float f, float t, double e, int i) {
+  int n = 0;
+  if (f < t) n = n + 1;
+  if (f < i) n = n + 2;
+  if (f < 3) n = n + 4;
+  if (f < 0.1) n = n + 8;
+  if (f < e) n = n + 16;
+  if (f <= t) n = n + 32;
+  if (f <= i) n = n + 64;
+  if (f <= 3) n = n + 128;
+  if (f <= 0.1) n = n + 256;
+  if (f <= e) n = n + 512;
+  if (f > t) n = n + 1024;
+  if (f > i) n = n + 2048;
+  if (f > 3) n = n + 4096;
+  if (f > 0.1) n = n + 8192;
+  if (f > e) n = n + 16384;
+  if (f >= t) n = n + 32768;
+  if (f >= i) n = n + 65536;
+  if (f >= 3) n = n + 131072;
+  if (f >= 0.1) n = n + 262144;
+  if (f >= e) n = n + 524288;
+  if (f == t) n = n + 1;
+  if (f == i) n = n + 2;
+  if (f == 3) n = n + 4;
+  if (f == 0.1) n = n + 8;
+  if (f == e) n = n + 16;
+  if (f != t) n = n + 32;
+  if (f != i) n = n + 64;
+  if (f != 3) n = n + 128;
+  if (f != 0.1) n = n + 256;
+  if (f != e) n = n + 512;
+  return n;
+}
+int main() {
+  float f = 0.1;
+  float t = 1.7;
+  double e = 0.3;
+  int k;
+  struct Cell c[2];
+  for (k = 1; k <= 5; k++) {
+    int i = k * 3;
+    float s;
+    double e2;
+    float sum = 0;
+    double dsum = 0;
+    s = f + t; e2 = f + t; sum = sum + s * 1; dsum = dsum + e2 * 1;
+    s = f + i; e2 = f + i; sum = sum + s * 2; dsum = dsum + e2 * 2;
+    s = f + 3; e2 = f + 3; sum = sum + s * 3; dsum = dsum + e2 * 3;
+    s = f + 1; e2 = f + 1; sum = sum + s * 4; dsum = dsum + e2 * 4;
+    s = f + 0.1; e2 = f + 0.1; sum = sum + s * 5; dsum = dsum + e2 * 5;
+    s = f + e; e2 = f + e; sum = sum + s * 6; dsum = dsum + e2 * 6;
+    s = f + 300; e2 = f + 300; sum = sum + s * 7; dsum = dsum + e2 * 7;
+    s = i + f; e2 = i + f; sum = sum + s * 8; dsum = dsum + e2 * 8;
+    s = 0.1 + f; e2 = 0.1 + f; sum = sum + s * 9; dsum = dsum + e2 * 9;
+    s = e + f; e2 = e + f; sum = sum + s * 10; dsum = dsum + e2 * 10;
+    s = f - t; e2 = f - t; sum = sum + s * 11; dsum = dsum + e2 * 11;
+    s = f - i; e2 = f - i; sum = sum + s * 12; dsum = dsum + e2 * 12;
+    s = f - 3; e2 = f - 3; sum = sum + s * 13; dsum = dsum + e2 * 13;
+    s = f - 1; e2 = f - 1; sum = sum + s * 14; dsum = dsum + e2 * 14;
+    s = f - 0.1; e2 = f - 0.1; sum = sum + s * 15; dsum = dsum + e2 * 15;
+    s = f - e; e2 = f - e; sum = sum + s * 16; dsum = dsum + e2 * 16;
+    s = f - 300; e2 = f - 300; sum = sum + s * 17; dsum = dsum + e2 * 17;
+    s = i - f; e2 = i - f; sum = sum + s * 18; dsum = dsum + e2 * 18;
+    s = 0.1 - f; e2 = 0.1 - f; sum = sum + s * 19; dsum = dsum + e2 * 19;
+    s = e - f; e2 = e - f; sum = sum + s * 20; dsum = dsum + e2 * 20;
+    s = f * t; e2 = f * t; sum = sum + s * 21; dsum = dsum + e2 * 21;
+    s = f * i; e2 = f * i; sum = sum + s * 22; dsum = dsum + e2 * 22;
+    s = f * 3; e2 = f * 3; sum = sum + s * 23; dsum = dsum + e2 * 23;
+    s = f * 1; e2 = f * 1; sum = sum + s * 24; dsum = dsum + e2 * 24;
+    s = f * 0.1; e2 = f * 0.1; sum = sum + s * 25; dsum = dsum + e2 * 25;
+    s = f * e; e2 = f * e; sum = sum + s * 26; dsum = dsum + e2 * 26;
+    s = f * 300; e2 = f * 300; sum = sum + s * 27; dsum = dsum + e2 * 27;
+    s = i * f; e2 = i * f; sum = sum + s * 28; dsum = dsum + e2 * 28;
+    s = 0.1 * f; e2 = 0.1 * f; sum = sum + s * 29; dsum = dsum + e2 * 29;
+    s = e * f; e2 = e * f; sum = sum + s * 30; dsum = dsum + e2 * 30;
+    s = f / t; e2 = f / t; sum = sum + s * 31; dsum = dsum + e2 * 31;
+    s = f / i; e2 = f / i; sum = sum + s * 32; dsum = dsum + e2 * 32;
+    s = f / 3; e2 = f / 3; sum = sum + s * 33; dsum = dsum + e2 * 33;
+    s = f / 1; e2 = f / 1; sum = sum + s * 34; dsum = dsum + e2 * 34;
+    s = f / 0.1; e2 = f / 0.1; sum = sum + s * 35; dsum = dsum + e2 * 35;
+    s = f / e; e2 = f / e; sum = sum + s * 36; dsum = dsum + e2 * 36;
+    s = f / 300; e2 = f / 300; sum = sum + s * 37; dsum = dsum + e2 * 37;
+    s = i / f; e2 = i / f; sum = sum + s * 38; dsum = dsum + e2 * 38;
+    s = 0.1 / f; e2 = 0.1 / f; sum = sum + s * 39; dsum = dsum + e2 * 39;
+    s = e / f; e2 = e / f; sum = sum + s * 40; dsum = dsum + e2 * 40;
+    printf("%.9g %.17g\n", sum, dsum);
+    printf("%d %d\n", count(f, t, e, i), count(t, f, f, k));
+    c[0].f = f * t;
+    c[0].d = f * t;
+    c[1].f = c[0].f / i + c[0].d;
+    c[1].d = c[0].f / i - t;
+    printf("%.9g %.17g %.9g %.17g\n", c[0].f, c[0].d, c[1].f, c[1].d);
+    f = f * 7.3;
+    f += i;
+    f -= 0.1;
+    t = t / 3;
+    t++;
+    e = e + f;
+  }
+  return 0;
+}
+===
+-798.107422 -798.10732626198978
+272087 913508
+0.170000002 0.17000000178813934 0.226666674 -1.6433334350585938
+30902.6504 30902.650347264243
+440882 272087
+5.6869998 5.6869997978210449 6.63483334 -0.61883330345153809
+361740.219 361740.21485764568
+508400 272087
+49.3184814 49.3184814453125 54.7983131 3.9576089382171631
+6168098.5 6168097.5092563834
+508400 272087
+369.93692 369.93692016601562 400.764984 29.320669174194336
+227742352 227742346.37285322
+508400 272087
+2709.57178 2709.57177734375 2890.20996 179.13565063476562
+

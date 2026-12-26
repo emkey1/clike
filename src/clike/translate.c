@@ -381,8 +381,11 @@ static AST *binary(ClikeTokenType op, bool ints, AST *left, AST *right, VarType 
     return n;
 }
 
-static double asReal(long long value, const ASTNodeClike *n) {
-    return n->ctype.base == TYPE_UINT64 ? (double)(unsigned long long)value : (double)value;
+// The whole-number constant `n` as one of a real type, rounded once.
+static AST *wholeAsReal(long long value, const ASTNodeClike *n, VarType type, int line) {
+    bool isUint64 = n->ctype.base == TYPE_UINT64;
+    if (type == TYPE_FLOAT) return realNumber(isUint64 ? (float)(unsigned long long)value : (float)value, type, line);
+    return realNumber(isUint64 ? (double)(unsigned long long)value : (double)value, type, line);
 }
 
 static AST *xOperation(ASTNodeClike *n, ClikeTokenType op, bool *wide);
@@ -410,7 +413,7 @@ static AST *xOperand(ASTNodeClike *n, VarType type, bool exact, bool *wide) {
     int line = n->token.line;
     *wide = false;
     if (clikeConstValue(n, &value)) {
-        return isRealType(type) ? realNumber(asReal(value, n), type, line) : number(clikeWrapToType(value, type), type, line);
+        return isRealType(type) ? wholeAsReal(value, n, type, line) : number(clikeWrapToType(value, type), type, line);
     }
     AST *x = exact || type != TYPE_UINT32 ? xExpr(n) : xUncut(n, wide);
     if (n->var_type == TYPE_BOOLEAN) return ordinalOf(x, line);
@@ -708,7 +711,7 @@ static AST *xAs(ASTNodeClike *n, const ClikeType *to, Sink sink) {
     if (!isNumber(from)) return xExpr(n); // A function's address in an int
     long long value;
     if (clikeConstValue(n, &value)) {
-        if (clikeIsReal(to)) return realNumber(asReal(value, n), to->base, line);
+        if (clikeIsReal(to)) return wholeAsReal(value, n, to->base, line);
         return constant(clikeWrapToType(value, to->base), to->base, line);
     }
     if (n->type == TCAST_NUMBER && clikeIsReal(to)) return realNumber(n->token.float_val, to->base, line);
