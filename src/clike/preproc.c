@@ -14,15 +14,6 @@ typedef struct {
     size_t capacity;
 } StringBuilder;
 
-static int equalsKeyword(const char *text, const char *kw, size_t len) {
-    for (size_t i = 0; i < len; i++) {
-        unsigned char a = (unsigned char)text[i];
-        unsigned char b = (unsigned char)kw[i];
-        if (tolower(a) != tolower(b)) return 0;
-    }
-    return kw[len] == '\0';
-}
-
 static void sbEnsureCapacity(StringBuilder *sb, size_t extra) {
     if (!sb->data) {
         sb->capacity = extra + 1;
@@ -110,102 +101,224 @@ static char* loadFileText(const char *path) {
     return buf;
 }
 
-static char* expandIncludesInternal(const char *source, const char *current_dir, int depth) {
-    if (!source) return NULL;
-    if (depth > 32) {
-        fprintf(stderr, "Include error: maximum include depth exceeded\n");
-        clike_error_count++;
-        return NULL;
-    }
-    StringBuilder sb = {0};
-    const char *p = source;
-    while (*p) {
-        const char *line_start = p;
-        while (*p && *p != '\n') p++;
-        const char *line_end = p;
-        const char *trim = line_start;
-        while (trim < line_end && (*trim == ' ' || *trim == '\t')) trim++;
-        bool handled = false;
-        if (trim < line_end && *trim == '#') {
-            const char *kw = trim + 1;
-            while (kw < line_end && isspace((unsigned char)*kw)) kw++;
-            const char *kw_end = kw;
-            while (kw_end < line_end && isalpha((unsigned char)*kw_end)) kw_end++;
-            size_t kw_len = (size_t)(kw_end - kw);
-            if (kw_len == 7 && equalsKeyword(kw, "include", 7)) {
-                const char *path_start = kw_end;
-                while (path_start < line_end && isspace((unsigned char)*path_start)) path_start++;
-                if (path_start < line_end && (*path_start == '"' || *path_start == '<')) {
-                    char end_delim = (*path_start == '"') ? '"' : '>';
-                    path_start++;
-                    const char *path_end = path_start;
-                    while (path_end < line_end && *path_end != end_delim) path_end++;
-                    if (path_end < line_end) {
-                        size_t inc_len = (size_t)(path_end - path_start);
-                        char *inc = (char *)malloc(inc_len + 1);
-                        if (inc) {
-                            memcpy(inc, path_start, inc_len);
-                            inc[inc_len] = '\0';
-                            int is_system = (end_delim == '>');
-                            if (is_system) {
-                                handled = true;
-                            } else {
-                                char *full = NULL;
-                                if (inc[0] == '/' || inc[0] == '\\') {
-                                    full = strdup(inc);
-                                } else {
-                                    full = joinPath(current_dir ? current_dir : ".", inc);
-                                }
-                                if (!full) {
-                                    fprintf(stderr, "Include error: could not resolve path '%s'\n", inc);
-                                    clike_error_count++;
-                                } else {
-                                    char *included = loadFileText(full);
-                                    if (!included) {
-                                        fprintf(stderr, "Include error: could not open '%s'\n", full);
-                                        clike_error_count++;
-                                    } else {
-                                        char *inc_dir = duplicateDirname(full);
-                                        char *expanded = expandIncludesInternal(included, inc_dir ? inc_dir : current_dir, depth + 1);
-                                        if (expanded) {
-                                            sbAppend(&sb, expanded, strlen(expanded));
-                                            free(expanded);
-                                        }
-                                        free(inc_dir);
-                                        free(included);
-                                    }
-                                    free(full);
-                                }
-                            }
-                            free(inc);
-                        }
-                        handled = true;
-                    }
-                }
-            }
-        }
-        if (!handled) {
-            sbAppend(&sb, line_start, (size_t)(line_end - line_start));
-        }
-        if (*line_end == '\n') {
-            sbAppend(&sb, "\n", 1);
-            p = line_end + 1;
-        } else {
-            p = line_end;
-        }
-    }
-    sbEnsureCapacity(&sb, 1);
-    if (sb.data) sb.data[sb.length] = '\0';
-    return sb.data ? sb.data : strdup("");
+#define MAX_INCLUDE_DEPTH 32
+#define MAX_CONDITIONAL_DEPTH 64
+
+typedef struct {
+    bool outer_active; // What is around the #ifdef is kept
+    bool taken;        // One of its branches was
+    bool seen_else;
+    int line;
+} Conditional;
+
+typedef struct {
+    StringBuilder out;
+    const char **defines;
+    int define_count;
+    int define_capacity;
+} Preprocessor;
+
+static void preprocError(const char *file, int line, const char *message, const char *detail) {
+    fprintf(stderr, "Preprocessor error at line %d%s%s: %s%s\n", line, file ? " of " : "", file ? file : "",
+            message, detail ? detail : "");
+    clike_error_count++;
 }
 
-char* clikePreprocess(const char *source, const char *source_path, const char **defines, int define_count) {
+static int findDefine(const Preprocessor *pp, const char *name) {
+    for (int i = 0; i < pp->define_count; i++) {
+        if (strcmp(pp->defines[i], name) == 0) return i;
+    }
+    return -1;
+}
+
+static void addDefine(Preprocessor *pp, const char *name) {
+    if (findDefine(pp, name) >= 0) return;
+    if (pp->define_count == pp->define_capacity) {
+        int capacity = pp->define_capacity ? pp->define_capacity * 2 : 8;
+        const char **grown = (const char **)realloc(pp->defines, sizeof(char *) * (size_t)capacity);
+        if (!grown) return;
+        pp->defines = grown;
+        pp->define_capacity = capacity;
+    }
+    char *copy = strdup(name);
+    if (copy) pp->defines[pp->define_count++] = copy;
+}
+
+static void removeDefine(Preprocessor *pp, const char *name) {
+    int i = findDefine(pp, name);
+    if (i < 0) return;
+    free((char *)pp->defines[i]);
+    pp->defines[i] = pp->defines[--pp->define_count];
+}
+
+// What follows the directive's word on its line, without the blanks and the comment around it.
+static char *directiveArgument(const char *start, const char *end) {
+    while (start < end && isspace((unsigned char)*start)) start++;
+    for (const char *c = start; c + 1 < end; c++) {
+        if (c[0] == '/' && (c[1] == '/' || c[1] == '*')) {
+            end = c;
+            break;
+        }
+    }
+    while (end > start && isspace((unsigned char)end[-1])) end--;
+    size_t length = (size_t)(end - start);
+    char *arg = (char *)malloc(length + 1);
+    if (!arg) return NULL;
+    memcpy(arg, start, length);
+    arg[length] = '\0';
+    return arg;
+}
+
+static bool isName(const char *text) {
+    if (!isalpha((unsigned char)*text) && *text != '_') return false;
+    while (isalnum((unsigned char)*text) || *text == '_') text++;
+    return *text == '\0';
+}
+
+static PSCAL_THREAD_LOCAL char **included_files = NULL;
+static PSCAL_THREAD_LOCAL int included_count = 0;
+
+char **clikeIncludedFiles(int *count) {
+    *count = included_count;
+    return included_files;
+}
+
+void clikeResetIncludedFiles(void) {
+    for (int i = 0; i < included_count; i++) free(included_files[i]);
+    free(included_files);
+    included_files = NULL;
+    included_count = 0;
+}
+
+static void noteIncludedFile(const char *path) {
+    for (int i = 0; i < included_count; i++) {
+        if (strcmp(included_files[i], path) == 0) return;
+    }
+    char **grown = (char **)realloc(included_files, sizeof(char *) * (size_t)(included_count + 1));
+    if (!grown) return;
+    included_files = grown;
+    char *copy = strdup(path);
+    if (copy) included_files[included_count++] = copy;
+}
+
+static void preprocessText(Preprocessor *pp, const char *source, const char *dir, const char *file, int depth);
+
+static void includeFile(Preprocessor *pp, const char *arg, const char *dir, const char *file, int line, int depth) {
+    size_t length = strlen(arg);
+    if (length >= 2 && arg[0] == '<' && arg[length - 1] == '>') return; // The builtins need no header
+    if (length < 3 || arg[0] != '"' || arg[length - 1] != '"') {
+        preprocError(file, line, "#include needs \"file\" or <file>", NULL);
+        return;
+    }
+    if (depth >= MAX_INCLUDE_DEPTH) {
+        preprocError(file, line, "the files include one another without an end: ", arg);
+        return;
+    }
+    char *name = strdup(arg + 1);
+    if (!name) return;
+    name[length - 2] = '\0';
+    char *full = name[0] == '/' ? strdup(name) : joinPath(dir ? dir : ".", name);
+    char *text = full ? loadFileText(full) : NULL;
+    if (!text) {
+        fprintf(stderr, "Include error: could not open '%s'\n", full ? full : name);
+        clike_error_count++;
+    } else {
+        noteIncludedFile(full);
+        char *inner_dir = duplicateDirname(full);
+        preprocessText(pp, text, inner_dir ? inner_dir : dir, full, depth + 1);
+        free(inner_dir);
+    }
+    free(text);
+    free(full);
+    free(name);
+}
+
+static void preprocessText(Preprocessor *pp, const char *source, const char *dir, const char *file, int depth) {
+    Conditional stack[MAX_CONDITIONAL_DEPTH];
+    int top = 0;
+    bool active = true;
+    int line = 0;
+
+    for (const char *p = source; *p;) {
+        const char *start = p;
+        while (*p && *p != '\n') p++;
+        const char *end = p;
+        if (*p == '\n') p++;
+        line++;
+
+        const char *c = start;
+        while (c < end && (*c == ' ' || *c == '\t')) c++;
+        bool keep = active;
+        if (c < end && *c == '#') {
+            c++;
+            while (c < end && (*c == ' ' || *c == '\t')) c++;
+            char word[16];
+            size_t length = 0;
+            while (c < end && isalpha((unsigned char)*c)) {
+                if (length + 1 < sizeof(word)) word[length++] = *c;
+                c++;
+            }
+            word[length] = '\0';
+            char *arg = directiveArgument(c, end);
+            if (!arg) return;
+            if (strcmp(word, "ifdef") == 0 || strcmp(word, "ifndef") == 0) {
+                keep = false;
+                if (top == MAX_CONDITIONAL_DEPTH) {
+                    preprocError(file, line, "too many #ifdefs inside one another", NULL);
+                    free(arg);
+                    return;
+                }
+                bool holds = preprocConditionHolds(arg, pp->defines, pp->define_count) == (word[2] == 'd');
+                stack[top++] = (Conditional){active, holds, false, line};
+                active = active && holds;
+            } else if (strcmp(word, "elif") == 0 || strcmp(word, "elseif") == 0 || strcmp(word, "else") == 0) {
+                keep = false;
+                Conditional *in = top > 0 ? &stack[top - 1] : NULL;
+                if (!in || in->seen_else) {
+                    preprocError(file, line, in ? "a second #else, or a branch after it: #" : "no #ifdef for this #", word);
+                } else {
+                    in->seen_else = strcmp(word, "else") == 0;
+                    bool holds = !in->taken &&
+                                 (in->seen_else || preprocConditionHolds(arg, pp->defines, pp->define_count));
+                    active = in->outer_active && holds;
+                    if (holds) in->taken = true;
+                }
+            } else if (strcmp(word, "endif") == 0) {
+                keep = false;
+                if (top > 0) active = stack[--top].outer_active;
+                else preprocError(file, line, "no #ifdef for this #endif", NULL);
+            } else if (active && strcmp(word, "include") == 0) {
+                keep = false;
+                includeFile(pp, arg, dir, file, line, depth);
+            } else if (active && strcmp(word, "define") == 0 && isName(arg)) {
+                keep = false; // A name alone, as include guards have it. With a value, the lexer refuses it.
+                addDefine(pp, arg);
+            } else if (active && strcmp(word, "undef") == 0 && isName(arg)) {
+                keep = false;
+                removeDefine(pp, arg);
+            }
+            free(arg);
+        }
+        if (keep) sbAppend(&pp->out, start, (size_t)(end - start));
+        if (*end == '\n') sbAppend(&pp->out, "\n", 1);
+    }
+    if (top > 0) preprocError(file, stack[top - 1].line, "this #ifdef has no #endif", NULL);
+}
+
+char* clikePreprocess(const char *source, const char *source_path) {
     if (!source) return NULL;
-    char *base_dir = duplicateDirname(source_path);
-    char *expanded = expandIncludesInternal(source, base_dir, 0);
-    free(base_dir);
-    const char *input = expanded ? expanded : source;
-    char *result = preprocessConditionals(input, defines, define_count);
-    if (expanded) free(expanded);
-    return result;
+    Preprocessor pp;
+    memset(&pp, 0, sizeof(pp));
+#ifdef SDL
+    addDefine(&pp, "SDL_ENABLED");
+#endif
+    char *dir = duplicateDirname(source_path);
+    preprocessText(&pp, source, dir, NULL, 0);
+    free(dir);
+    for (int i = 0; i < pp.define_count; i++) free((char *)pp.defines[i]);
+    free(pp.defines);
+    sbEnsureCapacity(&pp.out, 1);
+    if (!pp.out.data) return NULL;
+    pp.out.data[pp.out.length] = '\0';
+    return pp.out.data;
 }

@@ -8,8 +8,12 @@ Pscal virtual machine.
 - **Array subscripts are zero-based** – Arrays start at index 0; the first
   element of `a` is `a[0]`.
 - **String indexing is 1-based** – Characters in a `str` start at index 1
-  (`s[1]` is the first character). Accessing `s[0]` returns the length of the
-  string as an integer.
+  (`s[1]` is the first character) and end at `s[strlen(s)]`. Any other index
+  is a run-time error.
+- **`switch` falls through** – As in C, a case without a `break` runs on into
+  the next one.
+- **`main`'s result is the exit status** – `return 1;` in `main` ends the
+  program with status 1.
 - **String literals are immutable** – Use `copy` to obtain a writable
   string before modifying characters in place.
 - **`str` values are copied on call** – Strings are passed by value. To
@@ -28,9 +32,9 @@ Pscal virtual machine.
 The language aims to resemble a tiny subset of C while remaining easy to map
 to the VM:
 
-- **Types** – `byte`, `int`, `long`, `long long`, `float`, `double`,
-  `long double`, `char`, `str`, `text`, `mstream`, arrays and `struct`
-  declarations.
+- **Types** – `byte`, `int`, `long`, `long long`, `uint8` to `uint64`,
+  `float`, `double`, `long double`, `char`, `str`, `text`, `mstream`, arrays
+  and `struct` declarations.
 - **Control flow** – `if`, `while`, `for`, `do … while` and `switch` with
   `break` and `continue`.
 - **Functions** – Defined with a return type and parameter list. Pointer

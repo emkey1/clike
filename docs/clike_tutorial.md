@@ -49,7 +49,8 @@ These are useful for CI or debugging compiled output.
 
 - Logical `&&` and `||` short-circuit like C.
 - Shift operators `<<` and `>>` are supported with standard precedence (lower than `+`/`-`, left associative).
-- `~x` on integer-typed operands behaves like bitwise NOT; on non-integer types it falls back to logical NOT.
+- `~x` is the bitwise NOT of an integer, as in C.
+- `switch` falls through to the next case unless a `break` ends the case, and `i++` gives the value before the step.
 
 ## SDL availability
 
@@ -70,10 +71,10 @@ For headless environments, set `SDL_VIDEODRIVER=dummy` and `SDL_AUDIODRIVER=dumm
 CLike supports simple module imports:
 
 ```c
-import "math_utils.cl";
+#import "math_utils.cl"
 ```
 
-The compiler searches in the current directory, then in `CLIKE_LIB_DIR` if set, and finally in the built-in default install path. For project-local modules, set:
+`import "math_utils.cl";` means the same. The compiler looks beside the importing file, in the current directory, in `CLIKE_LIB_DIR` if set, and finally in the built-in default install path. An imported file can import others. For project-local modules, set:
 
 ```sh
 export CLIKE_LIB_DIR=$(pwd)/Examples/clike/base

@@ -1,133 +1,81 @@
 #include "clike/opt.h"
 #include "clike/lexer.h"
+#include "clike/semantics.h"
 #include "core/types.h"
 #include "core/utils.h"
 #include <stdlib.h>
 
-static int isConst(ASTNodeClike* n, double* out, int* is_float) {
-    if (!n || n->type != TCAST_NUMBER) return 0;
-    if (isRealType(n->var_type)) {
-        if (out) *out = n->token.float_val;
-        if (is_float) *is_float = 1;
-    } else {
-        if (out) *out = (double)n->token.int_val;
-        if (is_float) *is_float = 0;
+static bool realConstant(const ASTNodeClike *n, double *out) {
+    long long value;
+    if (n->type == TCAST_NUMBER && clikeIsReal(&n->ctype)) {
+        *out = n->token.float_val;
+        return true;
     }
-    return 1;
+    if (!clikeConstValue(n, &value)) return false;
+    *out = n->ctype.base == TYPE_UINT64 ? (double)(unsigned long long)value : (double)value;
+    return true;
 }
 
-static ASTNodeClike* foldBinary(ASTNodeClike* node) {
-    double lv, rv; int lf, rf;
-    if (!isConst(node->left, &lv, &lf) || !isConst(node->right, &rv, &rf))
-        return node;
-    if ((lf && !rf) || (!lf && rf))
-        return node; /* Do not fold mixed int/float to avoid implicit conversion */
-    int result_is_float = lf || rf;
-    double res = 0;
-    switch (node->token.type) {
-        case CLIKE_TOKEN_PLUS: res = lv + rv; break;
-        case CLIKE_TOKEN_MINUS: res = lv - rv; break;
-        case CLIKE_TOKEN_STAR: res = lv * rv; break;
+static void becomeReal(ASTNodeClike *n, double value) {
+    freeASTClike(n->left);
+    freeASTClike(n->right);
+    n->left = n->right = NULL;
+    n->type = TCAST_NUMBER;
+    n->token.type = CLIKE_TOKEN_FLOAT_LITERAL;
+    n->token.lexeme = NULL;
+    n->token.length = 0;
+    n->token.float_val = value;
+}
+
+static void foldReal(ASTNodeClike *n) {
+    double a, b, result;
+    VarType type = n->ctype.base;
+    if (!clikeIsReal(&n->ctype) || type == TYPE_LONG_DOUBLE || !realConstant(n->left, &a)) return;
+    if (type == TYPE_FLOAT) a = (float)a;
+    if (n->type == TCAST_UNOP) {
+        if (n->token.type == CLIKE_TOKEN_MINUS) becomeReal(n, -a);
+        return;
+    }
+    if (!realConstant(n->right, &b)) return;
+    if (type == TYPE_FLOAT) b = (float)b;
+    switch (n->token.type) {
+        case CLIKE_TOKEN_PLUS: result = a + b; break;
+        case CLIKE_TOKEN_MINUS: result = a - b; break;
+        case CLIKE_TOKEN_STAR: result = a * b; break;
         case CLIKE_TOKEN_SLASH:
-            if (lf || rf) {
-                /* If either operand is float, perform floating-point division. */
-                res = lv / rv;
-                result_is_float = 1;
-            } else {
-                /* Both operands are integers: mimic C's integer division. */
-                res = (double)((long long)lv / (long long)rv);
-                result_is_float = 0;
-            }
+            if (b == 0) return; // The VM reports it, with the line
+            result = a / b;
             break;
-        case CLIKE_TOKEN_EQUAL_EQUAL: res = (lv == rv); result_is_float = 0; break;
-        case CLIKE_TOKEN_BANG_EQUAL: res = (lv != rv); result_is_float = 0; break;
-        case CLIKE_TOKEN_LESS: res = (lv < rv); result_is_float = 0; break;
-        case CLIKE_TOKEN_LESS_EQUAL: res = (lv <= rv); result_is_float = 0; break;
-        case CLIKE_TOKEN_GREATER: res = (lv > rv); result_is_float = 0; break;
-        case CLIKE_TOKEN_GREATER_EQUAL: res = (lv >= rv); result_is_float = 0; break;
-        case CLIKE_TOKEN_AND_AND: res = (lv != 0 && rv != 0); result_is_float = 0; break;
-        case CLIKE_TOKEN_OR_OR: res = (lv != 0 || rv != 0); result_is_float = 0; break;
-        default: return node;
+        default: return;
     }
-    ClikeToken t = {0};
-    if (result_is_float) {
-        t.type = CLIKE_TOKEN_FLOAT_LITERAL;
-        t.float_val = res;
-    } else {
-        t.type = CLIKE_TOKEN_NUMBER;
-        t.int_val = (long long)res;
-        t.float_val = res;
-    }
-    ASTNodeClike* newNode = newASTNodeClike(TCAST_NUMBER, t);
-    newNode->var_type = result_is_float ? TYPE_DOUBLE : TYPE_INT64;
-    freeASTClike(node);
-    return newNode;
+    becomeReal(n, type == TYPE_FLOAT ? (float)result : result);
 }
 
-static ASTNodeClike* foldUnary(ASTNodeClike* node) {
-    double v; int vf;
-    if (!isConst(node->left, &v, &vf)) return node;
-    double res = 0; int is_float = vf;
-    switch (node->token.type) {
-        case CLIKE_TOKEN_MINUS: res = -v; break;
-        case CLIKE_TOKEN_BANG: res = !(v != 0); is_float = 0; break;
-        default: return node;
-    }
-    ClikeToken t = {0};
-    if (is_float) {
-        t.type = CLIKE_TOKEN_FLOAT_LITERAL; t.float_val = res;
-    } else {
-    t.type = CLIKE_TOKEN_NUMBER; t.int_val = (long long)res; t.float_val = res;
-    }
-    ASTNodeClike* newNode = newASTNodeClike(TCAST_NUMBER, t);
-    newNode->var_type = is_float ? TYPE_DOUBLE : TYPE_INT64;
-    freeASTClike(node);
-    return newNode;
-}
-
-static ASTNodeClike* optimizeNode(ASTNodeClike* node) {
+ASTNodeClike *optimizeClikeAST(ASTNodeClike *node) {
     if (!node) return NULL;
-    setLeftClike(node, optimizeNode(node->left));
-    setRightClike(node, optimizeNode(node->right));
-    setThirdClike(node, optimizeNode(node->third));
-    int j = 0;
-    for (int i = 0; i < node->child_count; ++i) {
-        ASTNodeClike *child = optimizeNode(node->children[i]);
-        if (child) {
-            child->parent = node;
-            node->children[j++] = child;
-        }
+    setLeftClike(node, optimizeClikeAST(node->left));
+    setRightClike(node, optimizeClikeAST(node->right));
+    setThirdClike(node, optimizeClikeAST(node->third));
+    int kept = 0;
+    for (int i = 0; i < node->child_count; i++) {
+        ASTNodeClike *child = optimizeClikeAST(node->children[i]);
+        if (!child) continue;
+        child->parent = node;
+        node->children[kept++] = child;
     }
-    node->child_count = j;
+    node->child_count = kept;
 
-    switch (node->type) {
-        case TCAST_BINOP: return foldBinary(node);
-        case TCAST_UNOP: return foldUnary(node);
-        case TCAST_IF: {
-            double cond; int cf;
-            if (isConst(node->left, &cond, &cf)) {
-                if (cond != 0) {
-                    ASTNodeClike* taken = node->right;
-                    freeASTClike(node->left);
-                    freeASTClike(node->third);
-                    free(node);
-                    return taken;
-                } else {
-                    ASTNodeClike* taken = node->third;
-                    freeASTClike(node->left);
-                    freeASTClike(node->right);
-                    free(node);
-                    return taken;
-                }
-            }
-            break;
-        }
-        default: break;
+    if (node->type == TCAST_BINOP || node->type == TCAST_UNOP) {
+        foldReal(node);
+    } else if (node->type == TCAST_IF) {
+        long long value;
+        if (!clikeConstValue(node->left, &value)) return node;
+        ASTNodeClike *taken = value ? node->right : node->third;
+        if (value) node->right = NULL;
+        else node->third = NULL;
+        freeASTClike(node);
+        if (taken) taken->parent = NULL;
+        return taken;
     }
     return node;
 }
-
-ASTNodeClike* optimizeClikeAST(ASTNodeClike* node) {
-    return optimizeNode(node);
-}
-

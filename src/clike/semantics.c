@@ -4,14 +4,20 @@
 #include "clike/errors.h"
 #include "clike/builtins.h"
 #include "clike/parser.h"
+#include "clike/preproc.h"
+#include "ast/ast.h"
 #include "backend_ast/builtin.h"
 #include <pscal_paths.h>
+#include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <limits.h>
 #include "common/path_virtualization.h"
+
+// ---- What builtins return ----
 
 static int builtinMatches(const char *name, const char *const *candidates, size_t count) {
     for (size_t i = 0; i < count; ++i) {
@@ -105,1290 +111,1567 @@ static VarType builtinReturnType(const char* name) {
     return TYPE_VOID;
 }
 
-static size_t varTypeSize(VarType t) {
+// The functions CLike names itself, or whose result the tables above and the core's don't have.
+static const struct { const char *name; VarType type; } kFunctionResults[] = {
+    {"printf", TYPE_INT32},
+    {"fprintf", TYPE_INT32},
+    {"scanf", TYPE_INT32},
+    {"strlen", TYPE_INT32},
+    {"strcmp", TYPE_INT32},
+    {"strcasecmp", TYPE_INT32},
+    {"strerror", TYPE_UNICODE_STRING},
+    {"itoa", TYPE_VOID},
+    {"exit", TYPE_VOID},
+    {"mstreamsavetofile", TYPE_VOID},
+    {"mstreamfree", TYPE_VOID},
+    {"mstreamappendbyte", TYPE_VOID},
+    {"hasextbuiltin", TYPE_INT32},
+    {"extbuiltincategorycount", TYPE_INT32},
+    {"extbuiltincategoryname", TYPE_UNICODE_STRING},
+    {"extbuiltinfunctioncount", TYPE_INT32},
+    {"extbuiltinfunctionname", TYPE_UNICODE_STRING},
+    {"extbuiltingroupcount", TYPE_INT32},
+    {"extbuiltingroupname", TYPE_UNICODE_STRING},
+    {"extbuiltingroupfunctioncount", TYPE_INT32},
+    {"extbuiltingroupfunctionname", TYPE_UNICODE_STRING},
+    {"mutex", TYPE_INT32},
+    {"rcmutex", TYPE_INT32},
+    {"lock", TYPE_VOID},
+    {"unlock", TYPE_VOID},
+    {"destroy", TYPE_VOID},
+    {"destroymutex", TYPE_VOID},
+    {"httpsession", TYPE_INT32},
+    {"httpclose", TYPE_VOID},
+    {"httpsetheader", TYPE_VOID},
+    {"httpclearheaders", TYPE_VOID},
+    {"httpsetoption", TYPE_VOID},
+    {"httperrorcode", TYPE_INT32},
+    {"httprequest", TYPE_INT32},
+    {"httprequesttofile", TYPE_INT32},
+    {"httprequestasync", TYPE_TASK},
+    {"httprequestasynctofile", TYPE_TASK},
+    {"httptryawait", TYPE_INT32},
+    {"httpisdone", TYPE_INT32},
+    {"taskspawn", TYPE_TASK},
+    {"taskawait", TYPE_INT32},
+    {"taskdone", TYPE_INT32},
+    {"taskcancel", TYPE_INT32},
+    {"channelcreate", TYPE_CHANNEL},
+    {"getpid", TYPE_INT32},
+    {"trunc", TYPE_INT64},
+    {"round", TYPE_INT64},
+    {"floor", TYPE_INT64},
+    {"ceil", TYPE_INT64},
+    {"power", TYPE_DOUBLE},
+    {"log10", TYPE_DOUBLE},
+};
+
+// The arguments of the builtins whose calls are checked here: i a whole number, s text, S text or a
+// whole number, t a task, m an mstream, p a pointer, B text, an mstream or NULL, * anything.
+static const struct { const char *name; const char *args; const char *expects; } kArguments[] = {
+    {"mutex", "", "no arguments"},
+    {"rcmutex", "", "no arguments"},
+    {"realtimeclock", "", "no arguments"},
+    {"httpsession", "", "no arguments"},
+    {"mstreamcreate", "", "no arguments"},
+    {"lock", "i", "(mutex:int)"},
+    {"unlock", "i", "(mutex:int)"},
+    {"destroy", "i", "(mutex:int)"},
+    {"destroymutex", "i", "(mutex:int)"},
+    {"httpclose", "i", "(session:int)"},
+    {"httpclearheaders", "i", "(session:int)"},
+    {"httpgetlastheaders", "i", "(session:int)"},
+    {"httperrorcode", "i", "(session:int)"},
+    {"httplasterror", "i", "(session:int)"},
+    {"httpsetheader", "iss", "(session:int, name:string, value:string)"},
+    {"httpsetoption", "isS", "(session:int, key:string, value:int|string)"},
+    {"httpgetheader", "is", "(session:int, name:string)"},
+    {"httprequesttofile", "issBs", "(session:int, method:string, url:string, body:string|mstream|NULL, out:string)"},
+    {"httprequestasync", "****", "4 arguments"},
+    {"httprequestasynctofile", "*****", "5 arguments"},
+    {"httptryawait", "t*", "(id:task, out:mstream)"},
+    {"httpisdone", "t", "(id:task)"},
+    {"taskawait", "t", "(task)"},
+    {"taskdone", "t", "(task)"},
+    {"taskcancel", "t", "(task)"},
+    {"channelcreate", "*", "1 argument"},
+    {"mstreamloadfromfile", "ps", "(stream:&mstream, path:string)"},
+    {"mstreamsavetofile", "ps", "(stream:&mstream, path:string)"},
+    {"mstreamfree", "p", "(stream:&mstream)"},
+    {"mstreambuffer", "m", "(stream:mstream)"},
+};
+
+// ---- Types ----
+
+static bool isPlain(const ClikeType *t) {
+    return !t->pointer && !t->whole && t->dims == 0;
+}
+
+static bool isIntBase(VarType t) {
+    return isIntlikeType(t) || t == TYPE_CHAR || t == TYPE_BOOLEAN;
+}
+
+bool clikeIsInt(const ClikeType *t) {
+    return isPlain(t) && isIntBase(t->base);
+}
+
+bool clikeIsReal(const ClikeType *t) {
+    return isPlain(t) && isRealType(t->base);
+}
+
+bool clikeIsText(const ClikeType *t) {
+    return isPlain(t) && isPascalStringType(t->base);
+}
+
+bool clikeIsPointer(const ClikeType *t) {
+    return t->whole || (t->pointer && t->dims == 0);
+}
+
+static bool isArrayType(const ClikeType *t) {
+    return t->dims > 0 && !t->whole;
+}
+
+bool clikeIsCharPointer(const ClikeType *t) {
+    return t->pointer && !t->whole && t->dims == 0 && t->base == TYPE_CHAR;
+}
+
+bool clikeIsCharArray(const ClikeType *t) {
+    return !t->pointer && t->dims == 1 && t->base == TYPE_CHAR; // or a pointer to a whole one
+}
+
+static bool isUnknown(const ClikeType *t) {
+    return t->base == TYPE_UNKNOWN;
+}
+
+static bool isVoid(const ClikeType *t) {
+    return isPlain(t) && t->base == TYPE_VOID;
+}
+
+static bool isRecord(const ClikeType *t) {
+    return isPlain(t) && t->base == TYPE_RECORD;
+}
+
+static bool isNumber(const ClikeType *t) {
+    return clikeIsInt(t) || clikeIsReal(t);
+}
+
+bool clikeIsNull(const ASTNodeClike *n) {
+    return n && n->type == TCAST_NUMBER && n->token.int_val == 0 &&
+           (clikeIsPointer(&n->ctype) || (clikeIsInt(&n->ctype) && n->token.type == CLIKE_TOKEN_NUMBER));
+}
+
+// "x" where a character is wanted.
+static bool isOneCharText(const ASTNodeClike *n) {
+    return n->type == TCAST_STRING && n->token.length == 1;
+}
+
+VarType clikePromotedType(VarType t) {
     switch (t) {
+        case TYPE_CHAR:
+        case TYPE_BOOLEAN:
+        case TYPE_BYTE:
+        case TYPE_WORD:
         case TYPE_INT8:
         case TYPE_UINT8:
-        case TYPE_BYTE:
-            return 1;
         case TYPE_INT16:
         case TYPE_UINT16:
-            return 2;
+            return TYPE_INT32;
+        default:
+            return t;
+    }
+}
+
+static int numberRank(VarType t) {
+    switch (t) {
+        case TYPE_LONG_DOUBLE: return 7;
+        case TYPE_DOUBLE: return 6;
+        case TYPE_FLOAT: return 5;
+        case TYPE_UINT64: return 4;
+        case TYPE_INT64: return 3;
+        case TYPE_UINT32: return 2;
+        default: return 1;
+    }
+}
+
+VarType clikeCommonType(VarType a, VarType b) {
+    a = clikePromotedType(a);
+    b = clikePromotedType(b);
+    return numberRank(a) >= numberRank(b) ? a : b;
+}
+
+long long clikeWrapToType(long long v, VarType t) {
+    switch (t) {
+        case TYPE_CHAR:
+        case TYPE_BYTE:
+        case TYPE_UINT8: return (uint8_t)v;
+        case TYPE_INT8: return (int8_t)v;
+        case TYPE_WORD:
+        case TYPE_UINT16: return (uint16_t)v;
+        case TYPE_INT16: return (int16_t)v;
+        case TYPE_INT32: return (int32_t)v;
+        case TYPE_UINT32: return (uint32_t)v;
+        case TYPE_BOOLEAN: return v != 0;
+        default: return v;
+    }
+}
+
+static long long scalarSize(VarType t) {
+    switch (t) {
+        case TYPE_BOOLEAN:
+        case TYPE_CHAR:
+        case TYPE_INT8:
+        case TYPE_UINT8:
+        case TYPE_BYTE: return 1;
+        case TYPE_INT16:
+        case TYPE_UINT16:
+        case TYPE_WORD: return 2;
         case TYPE_INT32:
         case TYPE_UINT32:
-        case TYPE_FLOAT:
-            return 4;
-        case TYPE_INT64:
-        case TYPE_UINT64:
-        case TYPE_DOUBLE:
-        case TYPE_POINTER:
-            return 8;
-        case TYPE_LONG_DOUBLE:
-            return sizeof(long double);
-        case TYPE_CHAR:
-            return 1;
-        default:
-            return 0;
+        case TYPE_FLOAT: return 4;
+        case TYPE_LONG_DOUBLE: return (long long)sizeof(long double);
+        case TYPE_VOID:
+        case TYPE_UNKNOWN: return 0;
+        default: return 8;
     }
 }
 
-typedef struct {
-    char *name;
-    VarType type;
-    ASTNodeClike *decl;
-    int is_const;
-} VarEntry;
+static long long typeAlignment(const ClikeType *t);
 
-typedef struct {
-    VarEntry entries[256];
-    int count;
-} VarTable;
-
-typedef struct {
-    VarTable scopes[256];
-    int depth;
-} ScopeStack;
-
-// Holds global variable declarations so that functions can reference them.
-static PSCAL_THREAD_LOCAL VarTable globalVars = {0};
-
-static void vtAdd(VarTable *t, const char *name, VarType type, ASTNodeClike *decl, int is_const) {
-    t->entries[t->count].name = strdup(name);
-    t->entries[t->count].type = type;
-    t->entries[t->count].decl = decl;
-    t->entries[t->count].is_const = is_const;
-    t->count++;
-}
-
-static int vtContains(VarTable *t, const char *name) {
-    for (int i = 0; i < t->count; ++i) {
-        if (strcmp(t->entries[i].name, name) == 0) {
-            return 1;
+// The bytes C gives a value of this type; 0 when that isn't known here.
+static long long typeSize(const ClikeType *t) {
+    if (t->whole) return 8;
+    long long size = t->pointer ? 8 : 0;
+    if (!t->pointer && t->base == TYPE_RECORD) {
+        const ASTNodeClike *decl = t->record ? t->record->decl : NULL;
+        long long most = 1;
+        for (int i = 0; decl && i < decl->child_count; i++) {
+            const ClikeType *field = &decl->children[i]->ctype;
+            long long alignment = typeAlignment(field);
+            if (alignment > most) most = alignment;
+            size = (size + alignment - 1) / alignment * alignment + typeSize(field);
         }
+        size = (size + most - 1) / most * most;
+    } else if (!t->pointer) {
+        size = scalarSize(t->base);
     }
-    return 0;
+    for (int i = 0; i < t->dims; i++) size *= t->dim[i];
+    return size;
 }
 
-static VarType vtGetType(VarTable *t, const char *name) {
-    for (int i = 0; i < t->count; ++i) {
-        if (strcmp(t->entries[i].name, name) == 0) {
-            return t->entries[i].type;
-        }
+static long long typeAlignment(const ClikeType *t) {
+    if (t->whole || t->pointer) return 8;
+    if (t->base != TYPE_RECORD) return scalarSize(t->base) > 0 ? scalarSize(t->base) : 1;
+    long long most = 1;
+    const ASTNodeClike *decl = t->record ? t->record->decl : NULL;
+    for (int i = 0; decl && i < decl->child_count; i++) {
+        long long alignment = typeAlignment(&decl->children[i]->ctype);
+        if (alignment > most) most = alignment;
     }
-    return TYPE_UNKNOWN;
+    return most;
 }
 
-static ASTNodeClike* vtGetDecl(VarTable *t, const char *name) {
-    for (int i = 0; i < t->count; ++i) {
-        if (strcmp(t->entries[i].name, name) == 0) {
-            return t->entries[i].decl;
-        }
+// ---- State of a check ----
+
+typedef struct {
+    ASTNodeClike *decl;  // NULL for stdin, stdout and stderr
+    const char *name;
+    int length;
+} Binding;
+
+typedef struct {
+    ASTNodeClike *decl;  // The definition once there is one, else the first prototype
+    bool called;
+} Function;
+
+typedef struct {
+    const char *name;
+    int length;
+    int tag;
+} Spelling;
+
+typedef struct {
+    char *path;
+    char *source;
+    ASTNodeClike *tree;
+} Module;
+
+#define TABLE(type) struct { type *items; int count; int capacity; }
+
+static PSCAL_THREAD_LOCAL TABLE(Binding) bindings;
+static PSCAL_THREAD_LOCAL TABLE(Function) functions;
+static PSCAL_THREAD_LOCAL TABLE(Spelling) spellings;
+static PSCAL_THREAD_LOCAL TABLE(Module) modules;
+static PSCAL_THREAD_LOCAL TABLE(char *) importsSeen;
+static PSCAL_THREAD_LOCAL int scopeStart = 0;       // Where the innermost scope's bindings begin
+static PSCAL_THREAD_LOCAL int loopDepth = 0;
+static PSCAL_THREAD_LOCAL int breakDepth = 0;       // Loops and switches
+static PSCAL_THREAD_LOCAL int hoistedCount = 0;
+static PSCAL_THREAD_LOCAL bool inSwitch = false;    // Checking the direct statements of a switch
+static PSCAL_THREAD_LOCAL ASTNodeClike *currentFunction = NULL;
+static PSCAL_THREAD_LOCAL const char *currentFile = NULL; // The imported file being checked
+
+static void *growTable(void *items, int count, int *capacity, size_t size) {
+    if (count < *capacity) return items;
+    int more = *capacity ? *capacity * 2 : 16;
+    void *grown = realloc(items, (size_t)more * size);
+    if (!grown) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
+    }
+    *capacity = more;
+    return grown;
+}
+
+#define PUSH(table, ...) \
+    do { \
+        (table).items = growTable((table).items, (table).count, &(table).capacity, sizeof((table).items[0])); \
+        (table).items[(table).count++] = (__VA_ARGS__); \
+    } while (0)
+
+static void problem(const char *kind, const ClikeToken *at, const char *format, ...) {
+    fprintf(stderr, "%s error: ", kind);
+    va_list args;
+    va_start(args, format);
+    vfprintf(stderr, format, args);
+    va_end(args);
+    fprintf(stderr, " at line %d, column %d", at->line, at->column);
+    if (currentFile) fprintf(stderr, " of %s", currentFile);
+    fputc('\n', stderr);
+    clike_error_count++;
+}
+
+// A type's name in a message: the VM's name for a plain value, C's for the rest.
+static const char *label(const ClikeType *t, char *buffer, size_t size) {
+    if (isPlain(t) && t->base != TYPE_RECORD) {
+        snprintf(buffer, size, "%s", varTypeToString(t->base));
+        return buffer;
+    }
+    return clikeTypeName(t, buffer, size);
+}
+
+static bool sameName(const ClikeToken *token, const char *name, int length) {
+    return token->length == length && strncmp(token->lexeme, name, (size_t)length) == 0;
+}
+
+static bool sameNameAnyCase(const ClikeToken *token, const char *name, int length) {
+    return token->length == length && strncasecmp(token->lexeme, name, (size_t)length) == 0;
+}
+
+static Function *findFunction(const ClikeToken *name) {
+    for (int i = 0; i < functions.count; i++) {
+        const ClikeToken *known = &functions.items[i].decl->token;
+        if (sameNameAnyCase(name, known->lexeme, known->length)) return &functions.items[i];
     }
     return NULL;
 }
 
-static void vtFree(VarTable *t) {
-    for (int i = 0; i < t->count; ++i) free(t->entries[i].name);
-    t->count = 0;
+static void tokenName(const ClikeToken *token, char *buffer, size_t size) {
+    snprintf(buffer, size, "%.*s", token->length, token->lexeme);
 }
 
-static void ssPush(ScopeStack *s) {
-    s->scopes[s->depth].count = 0;
-    s->depth++;
+static bool isBuiltinName(const ClikeToken *token) {
+    char name[128];
+    tokenName(token, name, sizeof(name));
+    return clikeGetBuiltinID(name) != -1;
 }
 
-static void ssPop(ScopeStack *s) {
-    if (s->depth <= 0) return;
-    vtFree(&s->scopes[s->depth - 1]);
-    s->depth--;
-}
-
-static int ssAdd(ScopeStack *s, const char *name, VarType type, ASTNodeClike *decl, int is_const) {
-    if (s->depth <= 0) return 0;
-    VarTable *current = &s->scopes[s->depth - 1];
-    if (vtContains(current, name)) {
-        const char *kind = "declaration";
-        if (decl && decl->type == TCAST_PARAM) kind = "parameter";
-        int line = decl ? decl->token.line : 0;
-        int column = decl ? decl->token.column : 0;
-        fprintf(stderr,
-                "Scope error: duplicate %s '%s' at line %d, column %d\n",
-                kind,
-                name,
-                line,
-                column);
-        clike_error_count++;
-        return 0;
+/* The VM looks names up without regard to case, and has names of its own that C doesn't know. A
+ * variable whose name would mean something else there gets a number, and the translator writes it as
+ * name__c<number>. */
+static int nameTag(const ClikeToken *token) {
+    static const char *const kVmWords[] = {"result", "myself", "my", "self", "nil", "true", "false", "null"};
+    int same = 0;
+    for (int i = 0; i < spellings.count; i++) {
+        Spelling *s = &spellings.items[i];
+        if (!sameNameAnyCase(token, s->name, s->length)) continue;
+        if (sameName(token, s->name, s->length)) return s->tag;
+        same++;
     }
-    vtAdd(current, name, type, decl, is_const);
-    return 1;
-}
-
-static VarType ssGet(ScopeStack *s, const char *name) {
-    for (int i = s->depth - 1; i >= 0; --i) {
-        VarType t = vtGetType(&s->scopes[i], name);
-        if (t != TYPE_UNKNOWN) return t;
+    int tag = same > 0 ? same + 1 : 0;
+    for (size_t i = 0; tag == 0 && i < sizeof(kVmWords) / sizeof(kVmWords[0]); i++) {
+        if (sameNameAnyCase(token, kVmWords[i], (int)strlen(kVmWords[i]))) tag = 1;
     }
-    return TYPE_UNKNOWN;
+    if (tag == 0 && (findFunction(token) || isBuiltinName(token))) tag = 1;
+    PUSH(spellings, (Spelling){token->lexeme, token->length, tag});
+    return tag;
 }
 
-static ASTNodeClike* ssGetDecl(ScopeStack *s, const char *name) {
-    for (int i = s->depth - 1; i >= 0; --i) {
-        ASTNodeClike *d = vtGetDecl(&s->scopes[i], name);
-        if (d) return d;
-    }
-    return NULL;
+static int openScope(void) {
+    int outer = scopeStart;
+    scopeStart = bindings.count;
+    return outer;
 }
 
-typedef struct {
-    char *name;
-    VarType type;
-    int has_definition;
-    int defined_line;
-    int defined_column;
-} FuncEntry;
+static void closeScope(int outer) {
+    bindings.count = scopeStart;
+    scopeStart = outer;
+}
 
-static PSCAL_THREAD_LOCAL FuncEntry functions[256];
-static PSCAL_THREAD_LOCAL int functionCount = 0;
-
-static void registerFunctionSignature(char *name, VarType type,
-                                      int has_definition, int line, int column) {
-    if (!name) return;
-    for (int i = 0; i < functionCount; ++i) {
-        if (strcasecmp(functions[i].name, name) == 0) {
-            if (has_definition) {
-                if (functions[i].has_definition) {
-                    fprintf(stderr,
-                            "Scope error: duplicate function definition '%s' at line %d, column %d\n",
-                            name,
-                            line,
-                            column);
-                    clike_error_count++;
-                } else {
-                    functions[i].has_definition = 1;
-                    functions[i].defined_line = line;
-                    functions[i].defined_column = column;
-                }
-            }
-            functions[i].type = type;
-            free(name);
+static void declare(ASTNodeClike *decl) {
+    const ClikeToken *name = &decl->token;
+    for (int i = scopeStart; i < bindings.count; i++) {
+        if (sameName(name, bindings.items[i].name, bindings.items[i].length)) {
+            problem("Scope", name, "duplicate %s '%.*s'", decl->type == TCAST_PARAM ? "parameter" : "declaration",
+                    name->length, name->lexeme);
             return;
         }
     }
-    functions[functionCount].name = name;
-    functions[functionCount].type = type;
-    functions[functionCount].has_definition = has_definition;
-    functions[functionCount].defined_line = has_definition ? line : 0;
-    functions[functionCount].defined_column = has_definition ? column : 0;
-    functionCount++;
+    decl->name_tag = inSwitch ? 1000 + hoistedCount++ : nameTag(name);
+    PUSH(bindings, (Binding){decl, name->lexeme, name->length});
 }
 
-static void registerBuiltinFunctions(void) {
-    registerFunctionSignature(strdup("printf"), TYPE_INT32, 0, 0, 0);
-    registerFunctionSignature(strdup("scanf"), TYPE_INT32, 0, 0, 0);
-    registerFunctionSignature(strdup("strlen"), TYPE_INT32, 0, 0, 0);
-    registerFunctionSignature(strdup("strcmp"), TYPE_INT32, 0, 0, 0);
-    registerFunctionSignature(strdup("strcasecmp"), TYPE_INT32, 0, 0, 0);
-    registerFunctionSignature(strdup("strerror"), TYPE_UNICODE_STRING, 0, 0, 0);
-    registerFunctionSignature(strdup("itoa"), TYPE_VOID, 0, 0, 0);
-    registerFunctionSignature(strdup("exit"), TYPE_VOID, 0, 0, 0);
-    registerFunctionSignature(strdup("mstreamcreate"), TYPE_MEMORYSTREAM, 0, 0, 0);
-    registerFunctionSignature(strdup("mstreamloadfromfile"), TYPE_BOOLEAN, 0, 0, 0);
-    registerFunctionSignature(strdup("mstreamsavetofile"), TYPE_VOID, 0, 0, 0);
-    registerFunctionSignature(strdup("mstreamfree"), TYPE_VOID, 0, 0, 0);
-    registerFunctionSignature(strdup("mstreambuffer"), TYPE_UNICODE_STRING, 0, 0, 0);
-    registerFunctionSignature(strdup("mstreamfromstring"), TYPE_MEMORYSTREAM, 0, 0, 0);
-    registerFunctionSignature(strdup("mstreamappendbyte"), TYPE_VOID, 0, 0, 0);
-    registerFunctionSignature(strdup("fileexists"), TYPE_BOOLEAN, 0, 0, 0);
-    registerFunctionSignature(strdup("filesize"), TYPE_INT64, 0, 0, 0);
-    registerFunctionSignature(strdup("hasextbuiltin"), TYPE_INT32, 0, 0, 0);
-    registerFunctionSignature(strdup("extbuiltincategorycount"), TYPE_INT32, 0, 0, 0);
-    registerFunctionSignature(strdup("extbuiltincategoryname"), TYPE_UNICODE_STRING, 0, 0, 0);
-    registerFunctionSignature(strdup("extbuiltinfunctioncount"), TYPE_INT32, 0, 0, 0);
-    registerFunctionSignature(strdup("extbuiltinfunctionname"), TYPE_UNICODE_STRING, 0, 0, 0);
-    registerFunctionSignature(strdup("extbuiltingroupcount"), TYPE_INT32, 0, 0, 0);
-    registerFunctionSignature(strdup("extbuiltingroupname"), TYPE_UNICODE_STRING, 0, 0, 0);
-    registerFunctionSignature(strdup("extbuiltingroupfunctioncount"), TYPE_INT32, 0, 0, 0);
-    registerFunctionSignature(strdup("extbuiltingroupfunctionname"), TYPE_UNICODE_STRING, 0, 0, 0);
-
+static Binding *lookUp(const ClikeToken *name) {
+    for (int i = bindings.count - 1; i >= 0; i--) {
+        if (sameName(name, bindings.items[i].name, bindings.items[i].length)) return &bindings.items[i];
+    }
+    return NULL;
 }
 
-static void registerPredeclaredStreamGlobals(ScopeStack *globalsScope) {
-    static const char *const streamNames[] = { "stdin", "stdout", "stderr" };
-    for (size_t i = 0; i < sizeof(streamNames) / sizeof(streamNames[0]); ++i) {
-        const char *name = streamNames[i];
-        if (ssAdd(globalsScope, name, TYPE_FILE, NULL, 0)) {
-            vtAdd(&globalVars, name, TYPE_FILE, NULL, 0);
+// ---- Constant values ----
+
+bool clikeConstValue(const ASTNodeClike *n, long long *out) {
+    if (!n) return false;
+    if (n->has_value) {
+        *out = n->value;
+        return true;
+    }
+    long long a, b;
+    VarType type = n->ctype.base;
+    switch (n->type) {
+        case TCAST_NUMBER:
+            if (!clikeIsInt(&n->ctype)) return false;
+            *out = n->token.int_val;
+            return true;
+        case TCAST_IDENTIFIER:
+            if (!n->decl || !n->decl->has_value) return false;
+            *out = n->decl->value;
+            return true;
+        case TCAST_CAST:
+            if (!clikeIsInt(&n->ctype) || !clikeConstValue(n->left, &a)) return false;
+            *out = clikeWrapToType(a, type);
+            return true;
+        case TCAST_UNOP:
+            if (!clikeIsInt(&n->ctype) || !clikeConstValue(n->left, &a)) return false;
+            switch (n->token.type) {
+                case CLIKE_TOKEN_MINUS: a = (long long)(0ULL - (unsigned long long)a); break;
+                case CLIKE_TOKEN_TILDE: a = ~a; break;
+                case CLIKE_TOKEN_BANG: a = !a; break;
+                default: break;
+            }
+            *out = clikeWrapToType(a, type);
+            return true;
+        case TCAST_TERNARY:
+            if (!clikeIsInt(&n->ctype) || !clikeConstValue(n->left, &a)) return false;
+            if (!clikeConstValue(a ? n->right : n->third, &b)) return false;
+            *out = clikeWrapToType(b, type);
+            return true;
+        case TCAST_BINOP: {
+            if (!clikeIsInt(&n->ctype) || !clikeConstValue(n->left, &a)) return false;
+            if (n->token.type == CLIKE_TOKEN_AND_AND && !a) { *out = 0; return true; }
+            if (n->token.type == CLIKE_TOKEN_OR_OR && a) { *out = 1; return true; }
+            if (!clikeConstValue(n->right, &b)) return false;
+            ClikeTokenType op = n->token.type;
+            VarType common = clikeCommonType(n->left->ctype.base, n->right->ctype.base);
+            bool is_unsigned = common == TYPE_UINT64;
+            if (op != CLIKE_TOKEN_SHL && op != CLIKE_TOKEN_SHR && op != CLIKE_TOKEN_AND_AND && op != CLIKE_TOKEN_OR_OR) {
+                a = clikeWrapToType(a, common);
+                b = clikeWrapToType(b, common);
+            }
+            unsigned long long ua = (unsigned long long)a, ub = (unsigned long long)b;
+            long long r;
+            switch (op) {
+                case CLIKE_TOKEN_PLUS: r = (long long)(ua + ub); break;
+                case CLIKE_TOKEN_MINUS: r = (long long)(ua - ub); break;
+                case CLIKE_TOKEN_STAR: r = (long long)(ua * ub); break;
+                case CLIKE_TOKEN_SLASH:
+                    if (b == 0 || (a == LLONG_MIN && b == -1)) return false;
+                    r = is_unsigned ? (long long)(ua / ub) : a / b;
+                    break;
+                case CLIKE_TOKEN_PERCENT:
+                    if (b == 0 || (a == LLONG_MIN && b == -1)) return false;
+                    r = is_unsigned ? (long long)(ua % ub) : a % b;
+                    break;
+                case CLIKE_TOKEN_BIT_AND: r = a & b; break;
+                case CLIKE_TOKEN_BIT_OR: r = a | b; break;
+                case CLIKE_TOKEN_BIT_XOR: r = a ^ b; break;
+                case CLIKE_TOKEN_SHL:
+                    if (b < 0 || b > 63) return false;
+                    r = (long long)(ua << b);
+                    break;
+                case CLIKE_TOKEN_SHR:
+                    if (b < 0 || b > 63) return false;
+                    r = n->left->ctype.base == TYPE_UINT64 ? (long long)(ua >> b) : a >> b;
+                    break;
+                case CLIKE_TOKEN_EQUAL_EQUAL: r = a == b; break;
+                case CLIKE_TOKEN_BANG_EQUAL: r = a != b; break;
+                case CLIKE_TOKEN_LESS: r = is_unsigned ? ua < ub : a < b; break;
+                case CLIKE_TOKEN_LESS_EQUAL: r = is_unsigned ? ua <= ub : a <= b; break;
+                case CLIKE_TOKEN_GREATER: r = is_unsigned ? ua > ub : a > b; break;
+                case CLIKE_TOKEN_GREATER_EQUAL: r = is_unsigned ? ua >= ub : a >= b; break;
+                case CLIKE_TOKEN_AND_AND:
+                case CLIKE_TOKEN_OR_OR: r = b != 0; break;
+                default: return false;
+            }
+            // What doesn't fit an int is computed in 64 bits, as the VM computes it.
+            if (type == TYPE_INT32 && r != (int32_t)r) return false;
+            *out = clikeWrapToType(r, type);
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+// ---- Expressions ----
+
+static ClikeType check(ASTNodeClike *n);
+
+static ClikeType unknownType(void) {
+    return clikeScalar(TYPE_UNKNOWN);
+}
+
+static ASTNodeClike *zeroNode(ClikeToken at) {
+    at.type = CLIKE_TOKEN_NUMBER;
+    at.lexeme = "0";
+    at.length = 1;
+    at.int_val = 0;
+    ASTNodeClike *zero = newASTNodeClike(TCAST_NUMBER, at);
+    clikeSetType(zero, clikeScalar(TYPE_INT32));
+    return zero;
+}
+
+static bool pointerFits(const ClikeType *to, const ASTNodeClike *value) {
+    const ClikeType *from = &value->ctype;
+    if (clikeIsNull(value)) return true;
+    if (clikeIsText(from)) return clikeIsCharPointer(to);
+    bool to_void = to->base == TYPE_VOID && !to->whole;
+    if (!clikeIsPointer(from) && !isArrayType(from)) return false;
+    if (to_void || (from->base == TYPE_VOID && !from->whole && from->dims == 0)) return true;
+    if (to->base != from->base || to->record != from->record) return false;
+    if (to->whole) {
+        // A parameter `int m[][4]`, or p = &m for the same kind of p
+        if (from->dims != to->dims || to->pointer != from->pointer) return false;
+        for (int i = 1; i < to->dims; i++) {
+            if (to->dim[i] != from->dim[i]) return false;
+        }
+        return true;
+    }
+    if (from->whole) return !from->pointer; // int *p = &array
+    if (isArrayType(from)) return from->dims == 1 && !from->pointer;
+    return true;
+}
+
+// Whether C (or CLike, which adds str and whole arrays) converts the value to that type by itself.
+// `through`: the target is a field or behind a pointer, where CLike also cuts a real to a whole number.
+static bool fits(const ClikeType *to, const ASTNodeClike *value, bool through) {
+    const ClikeType *from = &value->ctype;
+    if (isUnknown(to) || isUnknown(from)) return true;
+    if (isVoid(to) || isVoid(from)) return false;
+    if (isArrayType(to)) return to->dim[0] > 0 && clikeSameType(to, from);
+    if (clikeIsPointer(to)) return pointerFits(to, value);
+    if (isRecord(to)) return isRecord(from) && from->record == to->record;
+    if (clikeIsText(to)) {
+        return clikeIsText(from) || clikeIsInt(from) || clikeIsCharPointer(from) || clikeIsCharArray(from);
+    }
+    if (clikeIsInt(to)) {
+        // An int can hold a function's address
+        return clikeIsInt(from) || isOneCharText(value) || (from->base == TYPE_VOID && clikeIsPointer(from)) ||
+               (through && clikeIsReal(from));
+    }
+    if (clikeIsReal(to)) return isNumber(from);
+    return isPlain(from) && from->base == to->base;
+}
+
+static void checkCondition(ASTNodeClike *n) {
+    if (!n) return;
+    ClikeType t = check(n);
+    if (isUnknown(&t) || isNumber(&t) || clikeIsPointer(&t) || isArrayType(&t)) return;
+    char name[96];
+    problem("Type", &n->token, clikeIsText(&t) ? "a %s is not a condition; compare it, for example with \"\"" : "a %s is not a condition",
+            label(&t, name, sizeof(name)));
+}
+
+// More indexes than the array has dimensions: names[i][j] with `char *names[3]` is (names[i])[j].
+static void splitAccess(ASTNodeClike *n, int first) {
+    ASTNodeClike *inner = newASTNodeClike(TCAST_ARRAY_ACCESS, n->token);
+    setLeftClike(inner, n->left);
+    for (int i = 0; i < first; i++) addChildClike(inner, n->children[i]);
+    for (int i = first; i < n->child_count; i++) n->children[i - first] = n->children[i];
+    n->child_count -= first;
+    setLeftClike(n, inner);
+}
+
+static ClikeType elementOf(const ClikeType *t, int indexes) {
+    ClikeType element = *t;
+    if (t->dims > 0) {
+        element.whole = false;
+        element.dims = t->dims - indexes;
+        for (int i = 0; i < element.dims; i++) element.dim[i] = t->dim[i + indexes];
+        for (int i = element.dims; i < CLIKE_MAX_DIMS; i++) element.dim[i] = 0;
+    } else {
+        element.pointer = false;
+        element.const_target = false;
+    }
+    return element;
+}
+
+static ClikeType checkAccess(ASTNodeClike *n) {
+    // (*p)[i] with `int *p = &array` is p[i]
+    if (n->left->type == TCAST_DEREF) {
+        ClikeType target = check(n->left->left);
+        if (target.pointer && !target.whole && target.dims == 0 && target.base != TYPE_VOID) {
+            if (n->child_count == 1) {
+                ASTNodeClike *deref = n->left;
+                setLeftClike(n, deref->left);
+                deref->left = NULL;
+                freeASTClike(deref);
+            } else {
+                // p = &matrix: only the VM knows the dimensions
+                clikeSetType(n->left, elementOf(&target, 1));
+                for (int i = 0; i < n->child_count; i++) check(n->children[i]);
+                return elementOf(&target, 1);
+            }
         }
     }
-}
-
-/* The functions the last analysed program defines, kept after the analysis
- * frees its table: the translator asks, so a C spelling it maps onto a VM
- * builtin (strcmp, strlen, ...) stays the program's own when it defines one. */
-static PSCAL_THREAD_LOCAL char *definedFunctionNames[256];
-static PSCAL_THREAD_LOCAL int definedFunctionCount = 0;
-
-static void clearDefinedFunctionNames(void) {
-    for (int i = 0; i < definedFunctionCount; ++i) {
-        free(definedFunctionNames[i]);
-        definedFunctionNames[i] = NULL;
+    ClikeType base = check(n->left);
+    for (int i = 0; i < n->child_count; i++) {
+        ClikeType index = check(n->children[i]);
+        if (!isUnknown(&index) && !clikeIsInt(&index)) {
+            problem("Type", &n->children[i]->token, "array index must be integer");
+        }
     }
-    definedFunctionCount = 0;
-}
-
-int clikeProgramDefinesFunction(const char *name) {
-    if (!name) return 0;
-    for (int i = 0; i < definedFunctionCount; ++i) {
-        if (strcmp(definedFunctionNames[i], name) == 0) return 1;
+    if (isUnknown(&base)) return base;
+    int usable = base.dims > 0 ? base.dims : 1;
+    if (n->child_count > usable) {
+        splitAccess(n, usable);
+        return check(n);
     }
-    return 0;
-}
-
-static VarType getFunctionType(const char *name) {
-    for (int i = 0; i < functionCount; ++i) {
-        if (strcasecmp(functions[i].name, name) == 0) return functions[i].type;
+    if (clikeIsText(&base)) return clikeScalar(TYPE_CHAR);
+    if (base.dims == 0 && (!base.pointer || base.base == TYPE_VOID)) {
+        char name[96];
+        problem("Type", &n->token, "a %s has no elements to index", label(&base, name, sizeof(name)));
+        return unknownType();
     }
-    return TYPE_UNKNOWN;
+    long long index;
+    for (int i = 0; i < n->child_count && base.dims > 0; i++) {
+        if (base.dim[i] > 0 && clikeConstValue(n->children[i], &index) && (index < 0 || index > base.dim[i])) {
+            problem("Type", &n->children[i]->token, "index %lld is outside the array, whose last index is %d", index,
+                    base.dim[i] - 1);
+        }
+    }
+    return elementOf(&base, n->child_count);
 }
 
-static char *tokenToCString(ClikeToken t) {
-    char *s = (char *)malloc(t.length + 1);
-    memcpy(s, t.lexeme, t.length);
-    s[t.length] = '\0';
-    return s;
+static ClikeType checkMember(ASTNodeClike *n) {
+    bool arrow = n->token.type == CLIKE_TOKEN_ARROW;
+    ClikeType base = check(n->left);
+    if (isUnknown(&base)) return base;
+    if (arrow && isArrayType(&base) && base.dims == 1 && !base.pointer) {
+        // An array's name is its first element's address: points->x is points[0].x
+        ASTNodeClike *first = newASTNodeClike(TCAST_ARRAY_ACCESS, n->token);
+        setLeftClike(first, n->left);
+        addChildClike(first, zeroNode(n->token));
+        setLeftClike(n, first);
+        n->token.type = CLIKE_TOKEN_DOT;
+        n->token.lexeme = ".";
+        n->token.length = 1;
+        base = check(first);
+        arrow = false;
+    }
+    bool pointer = base.pointer && !base.whole && base.dims == 0;
+    if (base.base != TYPE_RECORD || (!pointer && !isRecord(&base))) {
+        char name[96];
+        problem("Type", &n->token, "a %s has no fields", label(&base, name, sizeof(name)));
+        return unknownType();
+    }
+    if (pointer != arrow) {
+        problem("Type", &n->token, pointer ? "a pointer's fields are reached with '->', not '.'"
+                                           : "a struct's fields are reached with '.', not '->'");
+        return unknownType();
+    }
+    const ClikeToken *field = &n->right->token;
+    const ASTNodeClike *decl = base.record->decl;
+    if (!decl) {
+        problem("Type", &n->token, "struct '%s' is not defined", base.record->name);
+        return unknownType();
+    }
+    for (int i = 0; i < decl->child_count; i++) {
+        if (sameName(field, decl->children[i]->token.lexeme, decl->children[i]->token.length)) {
+            n->right->decl = decl->children[i];
+            clikeSetType(n->right, decl->children[i]->ctype);
+            return decl->children[i]->ctype;
+        }
+    }
+    problem("Type", field, "struct '%s' has no field '%.*s'", base.record->name, field->length, field->lexeme);
+    return unknownType();
 }
 
-static VarType analyzeExpr(ASTNodeClike *node, ScopeStack *scopes);
-static void analyzeStmt(ASTNodeClike *node, ScopeStack *scopes, VarType retType);
+static ClikeType checkIdentifier(ASTNodeClike *n) {
+    Binding *found = lookUp(&n->token);
+    if (found) {
+        n->decl = found->decl;
+        return found->decl ? found->decl->ctype : clikeScalar(TYPE_FILE);
+    }
+    if (sameNameAnyCase(&n->token, "NULL", 4)) {
+        n->type = TCAST_NUMBER;
+        n->token.int_val = 0;
+        return clikePointerTo(clikeScalar(TYPE_VOID));
+    }
+    Function *function = findFunction(&n->token);
+    if (function) {
+        function->called = true;
+        function->decl->changed = true;
+        n->decl = function->decl;
+        return clikePointerTo(clikeScalar(TYPE_VOID)); // Its address
+    }
+    problem("Scope", &n->token, "undefined variable '%.*s'", n->token.length, n->token.lexeme);
+    return unknownType();
+}
 
-static void analyzeScopedStmt(ASTNodeClike *node, ScopeStack *scopes, VarType retType) {
-    if (!node) return;
-    if (node->type == TCAST_COMPOUND) {
-        analyzeStmt(node, scopes, retType);
+bool clikeIsLvalue(const ASTNodeClike *n) {
+    switch (n->type) {
+        case TCAST_IDENTIFIER: return !n->decl || n->decl->type != TCAST_FUN_DECL;
+        case TCAST_DEREF: return true;
+        case TCAST_ARRAY_ACCESS: return clikeIsPointer(&n->left->ctype) || clikeIsLvalue(n->left);
+        case TCAST_MEMBER: return n->token.type == CLIKE_TOKEN_ARROW || clikeIsLvalue(n->left);
+        default: return false;
+    }
+}
+
+// Reports an assignment to a const variable, or through a pointer to const.
+static bool refuseConst(const ASTNodeClike *target) {
+    const ASTNodeClike *n = target;
+    while (1) {
+        const ASTNodeClike *base = n->left;
+        bool behind = n->type == TCAST_DEREF || (n->type == TCAST_MEMBER && n->token.type == CLIKE_TOKEN_ARROW) ||
+                      (n->type == TCAST_ARRAY_ACCESS && clikeIsPointer(&base->ctype));
+        if (behind) {
+            if (!base->ctype.const_target) return false;
+            problem("Type", &target->token, "cannot assign through a pointer to const");
+            return true;
+        }
+        if (n->type != TCAST_ARRAY_ACCESS && n->type != TCAST_MEMBER) break;
+        n = base;
+    }
+    if (n->type != TCAST_IDENTIFIER || !n->decl || !n->decl->is_const) return false;
+    problem("Type", &n->token, "cannot assign to const variable '%.*s'", n->token.length, n->token.lexeme);
+    return true;
+}
+
+static bool isBehind(const ASTNodeClike *n) {
+    return n->type == TCAST_DEREF || n->type == TCAST_MEMBER ||
+           (n->type == TCAST_ARRAY_ACCESS && clikeIsPointer(&n->left->ctype));
+}
+
+static void refuseAssignment(const ClikeToken *at, const ClikeType *to, const ClikeType *from) {
+    char a[96], b[96];
+    problem("Type", at, "cannot assign %s to %s", label(from, a, sizeof(a)), label(to, b, sizeof(b)));
+}
+
+static ClikeType binaryType(ASTNodeClike *n, ClikeTokenType op, ASTNodeClike *l, ASTNodeClike *r);
+
+// The binary operator inside a compound assignment.
+ClikeTokenType clikeAssignOperator(ClikeTokenType assignment) {
+    switch (assignment) {
+        case CLIKE_TOKEN_PLUS_PLUS:
+        case CLIKE_TOKEN_PLUS_EQUAL: return CLIKE_TOKEN_PLUS;
+        case CLIKE_TOKEN_MINUS_MINUS:
+        case CLIKE_TOKEN_MINUS_EQUAL: return CLIKE_TOKEN_MINUS;
+        case CLIKE_TOKEN_STAR_EQUAL: return CLIKE_TOKEN_STAR;
+        case CLIKE_TOKEN_SLASH_EQUAL: return CLIKE_TOKEN_SLASH;
+        case CLIKE_TOKEN_PERCENT_EQUAL: return CLIKE_TOKEN_PERCENT;
+        case CLIKE_TOKEN_BIT_AND_EQUAL: return CLIKE_TOKEN_BIT_AND;
+        case CLIKE_TOKEN_BIT_OR_EQUAL: return CLIKE_TOKEN_BIT_OR;
+        case CLIKE_TOKEN_BIT_XOR_EQUAL: return CLIKE_TOKEN_BIT_XOR;
+        case CLIKE_TOKEN_SHL_EQUAL: return CLIKE_TOKEN_SHL;
+        case CLIKE_TOKEN_SHR_EQUAL: return CLIKE_TOKEN_SHR;
+        default: return CLIKE_TOKEN_EQUAL;
+    }
+}
+
+static void noteChange(ASTNodeClike *target) {
+    if (target->type == TCAST_IDENTIFIER && target->decl) target->decl->changed = true;
+}
+
+static ClikeType checkAssign(ASTNodeClike *n) {
+    ClikeType to = check(n->left);
+    ClikeType from = check(n->right);
+    noteChange(n->left);
+    if (!isUnknown(&to) && !clikeIsLvalue(n->left)) {
+        problem("Type", &n->token, "the left side of '%.*s' is not something that can be assigned to", n->token.length,
+                n->token.lexeme);
+        return unknownType();
+    }
+    if (isUnknown(&to) || refuseConst(n->left)) return to;
+    ClikeTokenType op = clikeAssignOperator(n->token.type);
+    if (op != CLIKE_TOKEN_EQUAL) {
+        if (isUnknown(&from)) return to;
+        ClikeType result = binaryType(n, op, n->left, n->right);
+        // C cuts the result to the variable's type: i *= 1.5
+        if (!isUnknown(&result) && !(isNumber(&to) && isNumber(&result)) && clikeTypeVar(&to) != clikeTypeVar(&result)) {
+            refuseAssignment(&n->token, &to, &result);
+        }
+        return to;
+    }
+    if (!fits(&to, n->right, isBehind(n->left))) refuseAssignment(&n->token, &to, &from);
+    return to;
+}
+
+static const char *operatorText(const ClikeToken *t, char *buffer, size_t size) {
+    snprintf(buffer, size, "%.*s", t->length, t->lexeme);
+    return buffer;
+}
+
+static ClikeType refuseOperands(ASTNodeClike *n, const ClikeType *a, const ClikeType *b) {
+    char left[96], right[96], op[8];
+    problem("Type", &n->token, "'%s' does not work on %s and %s", operatorText(&n->token, op, sizeof(op)),
+            label(a, left, sizeof(left)), label(b, right, sizeof(right)));
+    return unknownType();
+}
+
+static bool isAddress(const ClikeType *t) {
+    return clikeIsPointer(t) || isArrayType(t);
+}
+
+// An array's name as the pointer to its first element that C makes of it.
+static ClikeType decayed(const ClikeType *t) {
+    if (!isArrayType(t)) return *t;
+    ClikeType first = elementOf(t, 1);
+    return clikePointerTo(first);
+}
+
+static ClikeType binaryType(ASTNodeClike *n, ClikeTokenType op, ASTNodeClike *l, ASTNodeClike *r) {
+    ClikeType a = l->ctype, b = r->ctype;
+    if (isUnknown(&a) || isUnknown(&b)) {
+        switch (op) {
+            case CLIKE_TOKEN_EQUAL_EQUAL: case CLIKE_TOKEN_BANG_EQUAL: case CLIKE_TOKEN_LESS:
+            case CLIKE_TOKEN_LESS_EQUAL: case CLIKE_TOKEN_GREATER: case CLIKE_TOKEN_GREATER_EQUAL:
+            case CLIKE_TOKEN_AND_AND: case CLIKE_TOKEN_OR_OR:
+                return clikeScalar(TYPE_INT32);
+            default:
+                return unknownType();
+        }
+    }
+    bool numbers = isNumber(&a) && isNumber(&b);
+    bool ints = clikeIsInt(&a) && clikeIsInt(&b);
+    ClikeType common = clikeScalar(numbers ? clikeCommonType(a.base, b.base) : TYPE_UNKNOWN);
+    switch (op) {
+        case CLIKE_TOKEN_PLUS: {
+            if (numbers) return common;
+            if (clikeIsText(&a) || clikeIsText(&b)) {
+                const ClikeType *other = clikeIsText(&a) ? &b : &a;
+                if (clikeIsText(other) || isNumber(other) || clikeIsCharPointer(other) || clikeIsCharArray(other)) {
+                    return clikeScalar(TYPE_UNICODE_STRING);
+                }
+                break;
+            }
+            const ClikeType *address = isAddress(&a) ? &a : &b;
+            const ClikeType *steps = address == &a ? &b : &a;
+            if (!isAddress(address) || !clikeIsInt(steps)) break;
+            ClikeType p = decayed(address);
+            if (p.whole || p.base == TYPE_VOID) {
+                problem("Type", &n->token, "arithmetic on a pointer to %s is not supported", p.whole ? "a whole array" : "void");
+                return unknownType();
+            }
+            return p;
+        }
+        case CLIKE_TOKEN_MINUS: {
+            if (numbers) return common;
+            if (!isAddress(&a)) break;
+            ClikeType p = decayed(&a);
+            if (p.whole || p.base == TYPE_VOID) {
+                problem("Type", &n->token, "arithmetic on a pointer to %s is not supported", p.whole ? "a whole array" : "void");
+                return unknownType();
+            }
+            if (clikeIsInt(&b)) return p;
+            if (!isAddress(&b)) break;
+            ClikeType q = decayed(&b);
+            if (p.base != q.base || p.record != q.record) break;
+            return clikeScalar(TYPE_INT64);
+        }
+        case CLIKE_TOKEN_STAR:
+        case CLIKE_TOKEN_SLASH:
+            if (numbers) return common;
+            break;
+        case CLIKE_TOKEN_PERCENT:
+        case CLIKE_TOKEN_BIT_AND:
+        case CLIKE_TOKEN_BIT_OR:
+        case CLIKE_TOKEN_BIT_XOR:
+            if (ints) return common;
+            break;
+        case CLIKE_TOKEN_SHL:
+        case CLIKE_TOKEN_SHR:
+            if (ints) return clikeScalar(clikePromotedType(a.base));
+            break;
+        case CLIKE_TOKEN_EQUAL_EQUAL:
+        case CLIKE_TOKEN_BANG_EQUAL:
+        case CLIKE_TOKEN_LESS:
+        case CLIKE_TOKEN_LESS_EQUAL:
+        case CLIKE_TOKEN_GREATER:
+        case CLIKE_TOKEN_GREATER_EQUAL: {
+            bool equality = op == CLIKE_TOKEN_EQUAL_EQUAL || op == CLIKE_TOKEN_BANG_EQUAL;
+            if (numbers) return clikeScalar(TYPE_INT32);
+            if ((clikeIsInt(&a) && isOneCharText(r)) || (clikeIsInt(&b) && isOneCharText(l))) return clikeScalar(TYPE_INT32);
+            bool chars_a = clikeIsCharPointer(&a) || clikeIsCharArray(&a);
+            bool chars_b = clikeIsCharPointer(&b) || clikeIsCharArray(&b);
+            if ((chars_a && r->type == TCAST_STRING) || (chars_b && l->type == TCAST_STRING)) {
+                problem("Type", &n->token, "'%.*s' compares addresses, not text; use strcmp(a, b)", n->token.length, n->token.lexeme);
+                return clikeScalar(TYPE_INT32);
+            }
+            if (clikeIsText(&a) || clikeIsText(&b)) {
+                const ClikeType *other = clikeIsText(&a) ? &b : &a;
+                if (clikeIsText(other) || (clikeIsInt(other) && other->base == TYPE_CHAR) || chars_a || chars_b) {
+                    return clikeScalar(TYPE_INT32);
+                }
+                // Allowed, though a str is never NULL
+                if (equality && other->base == TYPE_VOID && (clikeIsNull(l) || clikeIsNull(r))) return clikeScalar(TYPE_INT32);
+                break;
+            }
+            if (isAddress(&a) || isAddress(&b)) {
+                if (equality && (clikeIsNull(l) || clikeIsNull(r))) return clikeScalar(TYPE_INT32);
+                if (!isAddress(&a) || !isAddress(&b)) break;
+                ClikeType p = decayed(&a), q = decayed(&b);
+                bool any = p.base == TYPE_VOID || q.base == TYPE_VOID;
+                if (any || (p.base == q.base && p.record == q.record)) return clikeScalar(TYPE_INT32);
+                break;
+            }
+            if (equality && isPlain(&a) && isPlain(&b) && a.base == b.base && a.base != TYPE_RECORD && a.base != TYPE_VOID) {
+                return clikeScalar(TYPE_INT32);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    return refuseOperands(n, &a, &b);
+}
+
+ClikeType clikeOperatorType(ASTNodeClike *n, ClikeTokenType op) {
+    return binaryType(n, op, n->left, n->right);
+}
+
+static bool isTruthOperator(ClikeTokenType op) {
+    switch (op) {
+        case CLIKE_TOKEN_EQUAL_EQUAL: case CLIKE_TOKEN_BANG_EQUAL: case CLIKE_TOKEN_LESS:
+        case CLIKE_TOKEN_LESS_EQUAL: case CLIKE_TOKEN_GREATER: case CLIKE_TOKEN_GREATER_EQUAL:
+        case CLIKE_TOKEN_AND_AND: case CLIKE_TOKEN_OR_OR: case CLIKE_TOKEN_BANG:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static ClikeType checkTernary(ASTNodeClike *n) {
+    checkCondition(n->left);
+    ClikeType a = check(n->right), b = check(n->third);
+    if (isUnknown(&a)) return b;
+    if (isUnknown(&b)) return a;
+    if (isNumber(&a) && isNumber(&b)) {
+        return a.base == b.base && a.base != TYPE_BOOLEAN ? clikeScalar(a.base) : clikeScalar(clikeCommonType(a.base, b.base));
+    }
+    if ((clikeIsText(&a) || clikeIsText(&b)) && fits(clikeIsText(&a) ? &a : &b, clikeIsText(&a) ? n->third : n->right, false)) {
+        return clikeScalar(TYPE_UNICODE_STRING);
+    }
+    if (isAddress(&a) || isAddress(&b)) {
+        ClikeType p = decayed(clikeIsNull(n->right) ? &b : &a);
+        ASTNodeClike *other = clikeIsNull(n->right) ? n->right : n->third;
+        if (isAddress(&p) && pointerFits(&p, other)) return p;
+    }
+    if (clikeSameType(&a, &b)) return a;
+    char left[96], right[96];
+    problem("Type", &n->token, "the two results of '?:' do not go together: %s and %s", label(&a, left, sizeof(left)),
+            label(&b, right, sizeof(right)));
+    return unknownType();
+}
+
+static ClikeType checkCast(ASTNodeClike *n) {
+    ClikeType to = n->ctype;
+    if (!n->left) return to; // sizeof(type)
+    ClikeType from = check(n->left);
+    if (isUnknown(&from) || isVoid(&to)) return to;
+    char a[96], b[96];
+    if (isNumber(&to)) {
+        if (isNumber(&from) || isOneCharText(n->left)) return to;
+        if (clikeIsInt(&to) && clikeIsPointer(&from)) return to;
+    } else if (clikeIsPointer(&to)) {
+        if (pointerFits(&to, n->left)) return to;
+        if (isAddress(&from)) {
+            problem("Type", &n->token, "a cast from %s to %s is not supported", clikeTypeName(&from, a, sizeof(a)),
+                    clikeTypeName(&to, b, sizeof(b)));
+            return to;
+        }
+    } else if (fits(&to, n->left, true)) {
+        return to;
+    }
+    problem("Type", &n->token, "cannot cast %s to %s", label(&from, a, sizeof(a)), label(&to, b, sizeof(b)));
+    return to;
+}
+
+static ClikeType checkSizeof(ASTNodeClike *n) {
+    ClikeType t = check(n->left);
+    if (isUnknown(&t)) return clikeScalar(TYPE_INT64);
+    if (isRecord(&t) && t.record && !t.record->decl) {
+        problem("Type", &n->token, "struct '%s' is not defined", t.record->name);
+    }
+    n->has_value = true;
+    n->value = n->left->type == TCAST_STRING ? n->left->token.length + 1 : typeSize(&t);
+    if (n->value <= 0) {
+        n->has_value = false;
+        problem("Type", &n->token, isVoid(&t) ? "void has no size" : "this array's size is only known when the program runs");
+    }
+    return clikeScalar(TYPE_INT64);
+}
+
+static ClikeType checkAddress(ASTNodeClike *n) {
+    ClikeType target = check(n->left);
+    noteChange(n->left);
+    if (isUnknown(&target)) return target;
+    if (n->left->type == TCAST_IDENTIFIER && n->left->decl && n->left->decl->type == TCAST_FUN_DECL) return target;
+    if (!clikeIsLvalue(n->left)) {
+        problem("Type", &n->token, "'&' needs a variable");
+        return unknownType();
+    }
+    if (n->left->type == TCAST_ARRAY_ACCESS && clikeIsText(&n->left->left->ctype)) {
+        problem("Type", &n->token, "a str's characters have no address; copy the text into a char array first");
+        return unknownType();
+    }
+    if (target.pointer) {
+        problem("Type", &n->token, "a pointer to a pointer is not supported");
+        return unknownType();
+    }
+    ClikeType result = clikePointerTo(target);
+    result.const_target = n->left->type == TCAST_IDENTIFIER && n->left->decl && n->left->decl->is_const;
+    return result;
+}
+
+static ClikeType checkDeref(ASTNodeClike *n) {
+    ClikeType t = check(n->left);
+    if (isUnknown(&t)) return t;
+    if (isArrayType(&t)) {
+        // *array is array[0]
+        n->type = TCAST_ARRAY_ACCESS;
+        addChildClike(n, zeroNode(n->token));
+        return elementOf(&t, 1);
+    }
+    if (!clikeIsPointer(&t) || (t.base == TYPE_VOID && !t.whole)) {
+        char name[96];
+        problem("Type", &n->token, "'*' needs a pointer to a value, not a %s", label(&t, name, sizeof(name)));
+        return unknownType();
+    }
+    if (t.whole) {
+        t.whole = false;
+        return t;
+    }
+    return elementOf(&t, 1);
+}
+
+static bool argumentIs(char kind, ASTNodeClike *arg) {
+    ClikeType t = arg->ctype;
+    if (isUnknown(&t)) return true;
+    bool text = clikeIsText(&t) || clikeIsCharPointer(&t) || clikeIsCharArray(&t) || (clikeIsInt(&t) && t.base == TYPE_CHAR);
+    switch (kind) {
+        case 'i': return clikeIsInt(&t);
+        case 's': return text;
+        case 'S': return text || clikeIsInt(&t);
+        case 't': return isPlain(&t) && t.base == TYPE_TASK;
+        case 'm': return isPlain(&t) && t.base == TYPE_MEMORYSTREAM;
+        case 'p': return clikeIsPointer(&t);
+        case 'B': return text || clikeIsNull(arg) || (isPlain(&t) && t.base == TYPE_MEMORYSTREAM);
+        default: return true;
+    }
+}
+
+static ClikeType builtinResult(ASTNodeClike *n, const char *name) {
+    static const char *const kLikeArguments[] = {"abs", "sqr", "max", "min", "clamp"};
+    if (builtinMatches(name, kLikeArguments, sizeof(kLikeArguments) / sizeof(kLikeArguments[0]))) {
+        VarType type = TYPE_INT32;
+        for (int i = 0; i < n->child_count; i++) {
+            if (isNumber(&n->children[i]->ctype)) type = clikeCommonType(type, n->children[i]->ctype.base);
+        }
+        return clikeScalar(isRealType(type) ? TYPE_DOUBLE : type);
+    }
+    if (strcasecmp(name, "random") == 0 && n->child_count == 0) return clikeScalar(TYPE_DOUBLE);
+    for (size_t i = 0; i < sizeof(kFunctionResults) / sizeof(kFunctionResults[0]); i++) {
+        if (strcasecmp(name, kFunctionResults[i].name) == 0) return clikeScalar(kFunctionResults[i].type);
+    }
+    VarType type = builtinReturnType(name);
+    if (type == TYPE_VOID) type = getBuiltinReturnType(clikeCanonicalBuiltinName(name));
+    if ((type == TYPE_VOID || type == TYPE_UNKNOWN) && getBuiltinType(name) == BUILTIN_TYPE_FUNCTION) type = TYPE_INT32;
+    if (type == TYPE_STRING) type = TYPE_UNICODE_STRING;
+    if (type == TYPE_POINTER) return clikePointerTo(clikeScalar(TYPE_VOID));
+    if (type == TYPE_ARRAY) return unknownType();
+    return clikeScalar(type);
+}
+
+static void checkSignature(ASTNodeClike *decl);
+
+static void checkUserCall(ASTNodeClike *n, Function *function) {
+    checkSignature(function->decl);
+    ASTNodeClike *params = function->decl->left;
+    int expected = params ? params->child_count : 0;
+    if (n->child_count != expected) {
+        problem("Type", &n->token, "'%.*s' takes %d argument%s, and this call has %d", n->token.length, n->token.lexeme,
+                expected, expected == 1 ? "" : "s", n->child_count);
         return;
     }
-    ssPush(scopes);
-    analyzeStmt(node, scopes, retType);
-    ssPop(scopes);
+    for (int i = 0; i < expected; i++) {
+        const ClikeType *to = &params->children[i]->ctype;
+        if (fits(to, n->children[i], false)) continue;
+        char a[96], b[96];
+        problem("Type", &n->children[i]->token, "argument %d of '%.*s' is %s, and the parameter is %s", i + 1,
+                n->token.length, n->token.lexeme, label(&n->children[i]->ctype, a, sizeof(a)), label(to, b, sizeof(b)));
+    }
 }
 
-static int isCharPointerDecl(const ASTNodeClike *decl) {
-    return decl && decl->var_type == TYPE_POINTER && decl->element_type == TYPE_CHAR;
+static ClikeType checkCall(ASTNodeClike *n) {
+    char name[128];
+    tokenName(&n->token, name, sizeof(name));
+    Function *function = findFunction(&n->token);
+    if (function && !function->decl->right && isBuiltinName(&n->token)) function = NULL; // builtins.h lists them
+    for (int i = 0; i < n->child_count; i++) {
+        ASTNodeClike *arg = n->children[i];
+        ClikeType target;
+        if (!function && arg->type == TCAST_ADDR && clikeIsLvalue(arg->left) && (target = check(arg->left), target.pointer)) {
+            clikeSetType(arg, clikePointerTo(clikeScalar(TYPE_VOID))); // new(&p) sets p
+        } else {
+            check(arg);
+        }
+    }
+    if (function) {
+        function->called = true;
+        n->decl = function->decl;
+        checkUserCall(n, function);
+        return function->decl->ctype;
+    }
+
+    for (int i = 0; i < n->child_count; i++) {
+        ASTNodeClike *arg = n->children[i];
+        noteChange(arg); // Some builtins set the variables they are given
+        if (isVoid(&arg->ctype)) problem("Type", &arg->token, "argument %d of '%s' has no value", i + 1, name);
+    }
+    if (strcasecmp(name, "exit") == 0) {
+        if (n->child_count > 1) problem("Type", &n->token, "exit expects at most 1 argument");
+        else if (n->child_count == 1 && !argumentIs('i', n->children[0])) problem("Type", &n->token, "exit argument must be an integer");
+        return clikeScalar(TYPE_VOID);
+    }
+    if (strcasecmp(name, "taskspawn") == 0 && n->child_count < 1) {
+        problem("Type", &n->token, "taskspawn expects at least 1 argument (a procedure or closure)");
+    }
+    bool listed = false;
+    for (size_t i = 0; i < sizeof(kArguments) / sizeof(kArguments[0]); i++) {
+        if (strcasecmp(name, kArguments[i].name) != 0) continue;
+        listed = true;
+        bool right = n->child_count == (int)strlen(kArguments[i].args);
+        for (int k = 0; right && k < n->child_count; k++) right = argumentIs(kArguments[i].args[k], n->children[k]);
+        if (!right) problem("Type", &n->token, "%s expects %s", name, kArguments[i].expects);
+        break;
+    }
+    if (listed || isBuiltinName(&n->token)) return builtinResult(n, name);
+    for (size_t i = 0; i < sizeof(kFunctionResults) / sizeof(kFunctionResults[0]); i++) {
+        if (strcasecmp(name, kFunctionResults[i].name) == 0) return clikeScalar(kFunctionResults[i].type);
+    }
+    Binding *variable = lookUp(&n->token);
+    if (variable && variable->decl) {
+        // A function's address in a variable. What it returns isn't known, so an int is assumed.
+        n->decl = variable->decl;
+        return clikeScalar(TYPE_INT32);
+    }
+    problem("Type", &n->token, "call to undefined function '%s'", name);
+    return unknownType();
 }
 
-static int canAssignToType(VarType target, VarType value, int allowStringToCharPointer) {
-    if (target == TYPE_UNKNOWN || value == TYPE_UNKNOWN) {
-        return 1;
+static ClikeType checkSpawn(ASTNodeClike *n) {
+    ClikeType result = check(n->left);
+    if (!isVoid(&result) && !isUnknown(&result)) problem("Type", &n->left->token, "spawned function must return void");
+    if (n->left->child_count > 0) {
+        fprintf(stderr, "Type warning: arguments to spawned function ignored at line %d, column %d\n", n->left->token.line,
+                n->left->token.column);
+        clike_warning_count++;
     }
-    if (target == value) {
-        return 1;
-    }
-    if (isPascalStringType(target) && isPascalStringType(value)) {
-        return 1;
-    }
-    if (isRealType(target) && isRealType(value)) {
-        return 1;
-    }
-    if (isRealType(target) && isIntlikeType(value)) {
-        return 1;
-    }
-    if (isPascalStringType(target) && isPascalCharType(value)) {
-        return 1;
-    }
-    if (isPascalStringType(target) && isIntlikeType(value)) {
-        return 1;
-    }
-    if (isIntlikeType(target) && isIntlikeType(value)) {
-        return 1;
-    }
-    if (isIntlikeType(target) && value == TYPE_POINTER) {
-        return 1;
-    }
-    if (target == TYPE_POINTER && isPascalStringType(value) && allowStringToCharPointer) {
-        return 1;
-    }
-    return 0;
+    return clikeScalar(TYPE_INT32);
 }
 
-static VarType analyzeExpr(ASTNodeClike *node, ScopeStack *scopes) {
-    if (!node) return TYPE_UNKNOWN;
-    switch (node->type) {
+static ClikeType typeOf(ASTNodeClike *n) {
+    switch (n->type) {
         case TCAST_NUMBER:
         case TCAST_STRING:
-            return node->var_type;
-        case TCAST_IDENTIFIER: {
-            char *name = tokenToCString(node->token);
-            if (strcasecmp(name, "NULL") == 0) {
-                free(name);
-                node->var_type = TYPE_POINTER;
-                return TYPE_POINTER;
+            return n->ctype;
+        case TCAST_IDENTIFIER: return checkIdentifier(n);
+        case TCAST_ARRAY_ACCESS: return checkAccess(n);
+        case TCAST_MEMBER: return checkMember(n);
+        case TCAST_ADDR: return checkAddress(n);
+        case TCAST_DEREF: return checkDeref(n);
+        case TCAST_ASSIGN: return checkAssign(n);
+        case TCAST_TERNARY: return checkTernary(n);
+        case TCAST_CAST: return checkCast(n);
+        case TCAST_SIZEOF: return checkSizeof(n);
+        case TCAST_CALL: return checkCall(n);
+        case TCAST_THREAD_SPAWN: return checkSpawn(n);
+        case TCAST_BINOP:
+            if (n->token.type == CLIKE_TOKEN_AND_AND || n->token.type == CLIKE_TOKEN_OR_OR) {
+                checkCondition(n->left);
+                checkCondition(n->right);
+                return clikeScalar(TYPE_INT32);
             }
-            VarType t = ssGet(scopes, name);
-            node->var_type = t;
-            if (t == TYPE_UNKNOWN) {
-                fprintf(stderr,
-                        "Type error: undefined variable '%s' at line %d, column %d\n",
-                        name,
-                        node->token.line,
-                        node->token.column);
-                clike_error_count++;
+            check(n->left);
+            check(n->right);
+            return binaryType(n, n->token.type, n->left, n->right);
+        case TCAST_UNOP: {
+            if (n->token.type == CLIKE_TOKEN_BANG) {
+                checkCondition(n->left);
+                return clikeScalar(TYPE_INT32);
             }
-            free(name);
-            return t;
-        }
-        case TCAST_BINOP: {
-            VarType lt = analyzeExpr(node->left, scopes);
-            VarType rt = analyzeExpr(node->right, scopes);
-            if (isRealType(lt) && isIntlikeType(rt)) {
-                node->var_type = lt;
-            } else if (isRealType(rt) && isIntlikeType(lt)) {
-                node->var_type = rt;
-            } else if (isRealType(lt) && isRealType(rt)) {
-                if (lt == TYPE_LONG_DOUBLE || rt == TYPE_LONG_DOUBLE) node->var_type = TYPE_LONG_DOUBLE;
-                else if (lt == TYPE_DOUBLE || rt == TYPE_DOUBLE) node->var_type = TYPE_DOUBLE;
-                else node->var_type = TYPE_FLOAT;
-            } else if (isPascalStringType(lt) || isPascalStringType(rt) ||
-                       isPascalCharType(lt) || isPascalCharType(rt)) {
-                node->var_type = inferBinaryOpType(lt, rt);
-            } else {
-                node->var_type = lt != TYPE_UNKNOWN ? lt : rt;
-            }
-            return node->var_type;
-        }
-        case TCAST_UNOP:
-            node->var_type = analyzeExpr(node->left, scopes);
-            return node->var_type;
-        case TCAST_TERNARY: {
-            analyzeExpr(node->left, scopes);
-            VarType rt = analyzeExpr(node->right, scopes);
-            VarType ft = analyzeExpr(node->third, scopes);
-            if (rt == TYPE_POINTER || ft == TYPE_POINTER) {
-                node->var_type = TYPE_POINTER;
-                node->element_type = TYPE_UNKNOWN;
-                if (rt == TYPE_POINTER && node->right) {
-                    node->element_type = node->right->element_type;
-                }
-                if (ft == TYPE_POINTER && node->third) {
-                    if (node->element_type == TYPE_UNKNOWN) {
-                        node->element_type = node->third->element_type;
-                    } else if (node->third->element_type != TYPE_UNKNOWN &&
-                               node->element_type != node->third->element_type) {
-                        node->element_type = TYPE_UNKNOWN;
-                    }
-                }
-            } else if (isRealType(rt) && isIntlikeType(ft)) {
-                node->var_type = rt;
-            } else if (isRealType(ft) && isIntlikeType(rt)) {
-                node->var_type = ft;
-            } else if (isRealType(rt) && isRealType(ft)) {
-                if (rt == TYPE_LONG_DOUBLE || ft == TYPE_LONG_DOUBLE) node->var_type = TYPE_LONG_DOUBLE;
-                else if (rt == TYPE_DOUBLE || ft == TYPE_DOUBLE) node->var_type = TYPE_DOUBLE;
-                else node->var_type = TYPE_FLOAT;
-            } else if (isPascalStringType(rt) || isPascalStringType(ft) ||
-                       isPascalCharType(rt) || isPascalCharType(ft)) {
-                node->var_type = inferBinaryOpType(rt, ft);
-            } else if (rt == TYPE_BOOLEAN && ft == TYPE_BOOLEAN) {
-                node->var_type = TYPE_BOOLEAN;
-            } else {
-                node->var_type = rt != TYPE_UNKNOWN ? rt : ft;
-            }
-            return node->var_type;
-        }
-        case TCAST_ADDR: {
-            // Address-of: allow &var and &func
-            if (node->left && node->left->type == TCAST_IDENTIFIER) {
-                char *name = tokenToCString(node->left->token);
-                VarType ft = getFunctionType(name);
-                free(name);
-                if (ft != TYPE_UNKNOWN) {
-                    node->var_type = TYPE_POINTER;
-                    return TYPE_POINTER;
-                }
-            }
-            analyzeExpr(node->left, scopes);
-            node->var_type = TYPE_POINTER;
-            return TYPE_POINTER;
-        }
-        case TCAST_DEREF:
-            analyzeExpr(node->left, scopes);
-            node->var_type = TYPE_UNKNOWN;
-            return TYPE_UNKNOWN;
-        case TCAST_SIZEOF: {
-            size_t size = 0;
-            if (node->left) {
-                ASTNodeClike *operand = node->left;
-                VarType tokenType = clikeTokenTypeToVarType(operand->token.type);
-                if (operand->type == TCAST_IDENTIFIER && tokenType != TYPE_UNKNOWN && operand->token.type != CLIKE_TOKEN_IDENTIFIER) {
-                    size = varTypeSize(tokenType);
-                } else {
-                    VarType t = analyzeExpr(operand, scopes);
-                    if (operand->type == TCAST_IDENTIFIER) {
-                        char *name = tokenToCString(operand->token);
-                        ASTNodeClike *decl = ssGetDecl(scopes, name);
-                        free(name);
-                        if (decl && decl->is_array) {
-                            size = varTypeSize(decl->element_type);
-                            for (int i = 0; i < decl->dim_count; ++i) size *= decl->array_dims[i];
-                        } else {
-                            size = varTypeSize(t);
-                        }
-                    } else if (operand->is_array) {
-                        size = varTypeSize(operand->element_type);
-                        for (int i = 0; i < operand->dim_count; ++i) size *= operand->array_dims[i];
-                    } else {
-                        size = varTypeSize(t);
-                    }
-                }
-            }
-            node->token.int_val = (long long)size;
-            node->var_type = TYPE_INT64;
-            return TYPE_INT64;
-        }
-        case TCAST_ASSIGN: {
-            VarType lt = analyzeExpr(node->left, scopes);
-            VarType rt = analyzeExpr(node->right, scopes);
-            ASTNodeClike *lhsDecl = NULL;
-            ASTNodeClike *base = node->left;
-            while (base && base->type == TCAST_ARRAY_ACCESS) base = base->left;
-            if (base && base->type == TCAST_MEMBER) base = base->left;
-            char *lhsName = NULL;
-            if (base && base->type == TCAST_IDENTIFIER) {
-                lhsName = tokenToCString(base->token);
-                lhsDecl = ssGetDecl(scopes, lhsName);
-            }
-            if (lhsDecl && lhsDecl->is_const) {
-                const char *display = lhsName ? lhsName : "<const>";
-                int line = base ? base->token.line : node->token.line;
-                int column = base ? base->token.column : node->token.column;
-                fprintf(stderr,
-                        "Type error: cannot assign to const variable '%s' at line %d, column %d\n",
-                        display,
-                        line,
-                        column);
-                clike_error_count++;
-            }
-            free(lhsName);
-            int allowStringToCharPointer = 0;
-            if (lt == TYPE_POINTER && isPascalStringType(rt)) {
-                ASTNodeClike *lhsDeclForPtr = NULL;
-                if (node->left && node->left->type == TCAST_IDENTIFIER) {
-                    char *lhsName = tokenToCString(node->left->token);
-                    lhsDeclForPtr = ssGetDecl(scopes, lhsName);
-                    free(lhsName);
-                }
-                if (isCharPointerDecl(lhsDeclForPtr)) {
-                    allowStringToCharPointer = 1;
-                }
-            }
-            if (lt != TYPE_UNKNOWN && rt != TYPE_UNKNOWN) {
-            if (!canAssignToType(lt, rt, allowStringToCharPointer)) {
-                fprintf(stderr,
-                        "Type error: cannot assign %s to %s at line %d, column %d\n",
-                        varTypeToString(rt), varTypeToString(lt),
-                        node->token.line, node->token.column);
-                clike_error_count++;
-            }
-            }
-            node->var_type = lt;
-            return lt;
-        }
-        case TCAST_CALL: {
-            char *name = tokenToCString(node->token);
-            // `exit` behaves like C's exit: allow 0 or 1 integer argument.
-            if (strcasecmp(name, "exit") == 0) {
-                if (node->child_count > 1) {
-                    fprintf(stderr,
-                            "Type error: exit expects at most 1 argument at line %d, column %d\n",
-                            node->token.line,
-                            node->token.column);
-                    clike_error_count++;
-                }
-                if (node->child_count == 1) {
-                    VarType at = analyzeExpr(node->children[0], scopes);
-                    if (!isIntlikeType(at)) {
-                        fprintf(stderr,
-                                "Type error: exit argument must be an integer at line %d, column %d\n",
-                                node->token.line,
-                                node->token.column);
-                        clike_error_count++;
-                    }
-                }
-                free(name);
-                node->var_type = TYPE_VOID;
-                return TYPE_VOID;
-            }
-
-            if (strcasecmp(name, "mutex") == 0 || strcasecmp(name, "rcmutex") == 0) {
-                if (node->child_count != 0) {
-                    fprintf(stderr,
-                            "Type error: %s expects no arguments at line %d, column %d\n",
-                            name, node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                free(name);
-                node->var_type = TYPE_INT32;
-                return TYPE_INT32;
-            }
-            if (strcasecmp(name, "lock") == 0 || strcasecmp(name, "unlock") == 0 || strcasecmp(name, "destroy") == 0) {
-                if (node->child_count != 1) {
-                    fprintf(stderr,
-                            "Type error: %s expects 1 argument at line %d, column %d\n",
-                            name, node->token.line, node->token.column);
-                    clike_error_count++;
-                } else {
-                    VarType at = analyzeExpr(node->children[0], scopes);
-                    if (!isIntlikeType(at)) {
-                        fprintf(stderr,
-                                "Type error: %s argument must be integer at line %d, column %d\n",
-                                name, node->token.line, node->token.column);
-                        clike_error_count++;
-                    }
-                }
-                free(name);
-                node->var_type = TYPE_VOID;
-                return TYPE_VOID;
-            }
-            if (strcasecmp(name, "destroymutex") == 0) {
-                if (node->child_count != 1) {
-                    fprintf(stderr,
-                            "Type error: %s expects 1 argument at line %d, column %d\n",
-                            name, node->token.line, node->token.column);
-                    clike_error_count++;
-                } else {
-                    VarType at = analyzeExpr(node->children[0], scopes);
-                    if (!isIntlikeType(at)) {
-                        fprintf(stderr,
-                                "Type error: %s argument must be integer at line %d, column %d\n",
-                                name, node->token.line, node->token.column);
-                        clike_error_count++;
-                    }
-                }
-                free(name);
-                node->var_type = TYPE_VOID;
-                return TYPE_VOID;
-            }
-
-            VarType t = getFunctionType(name);
-            BuiltinRoutineType builtinKind = BUILTIN_TYPE_NONE;
-            if (t == TYPE_UNKNOWN) {
-                int bid = clikeGetBuiltinID(name);
-                if (bid != -1) {
-                    t = builtinReturnType(name);
-                    builtinKind = getBuiltinType(name);
-                    if ((t == TYPE_VOID || t == TYPE_UNKNOWN) && builtinKind == BUILTIN_TYPE_FUNCTION) {
-                        t = TYPE_INT32;
-                    }
-                } else {
-                    // Known VM builtins not in clike's local map (HTTP helpers):
-                    if (strcasecmp(name, "httpsession") == 0 || strcasecmp(name, "httprequest") == 0) {
-                        t = TYPE_INT32;
-                    } else if (strcasecmp(name, "getpid") == 0) {
-                        t = TYPE_INT32;
-                    } else {
-                        // Allow indirect calls through variables (function pointers): if a variable
-                        // with this name exists in any visible scope, treat the call as indirect.
-                        VarType vt = TYPE_UNKNOWN;
-                        for (int i = scopes->depth - 1; i >= 0; --i) {
-                            vt = vtGetType(&scopes->scopes[i], name);
-                            if (vt != TYPE_UNKNOWN) break;
-                        }
-                        if (vt == TYPE_UNKNOWN) {
-                            vt = vtGetType(&globalVars, name);
-                        }
-                        if (vt != TYPE_UNKNOWN) {
-                            // Indirect function pointer call: conservatively assume int return
-                            t = TYPE_INT32;
-                        } else {
-                            fprintf(stderr,
-                                    "Type error: call to undefined function '%s' at line %d, column %d\n",
-                                    name,
-                                    node->token.line,
-                                    node->token.column);
-                            clike_error_count++;
-                        }
-                    }
-                }
-            }
-            // Final fallback for runtime-registered builtins that need explicit validation
-            if (strcasecmp(name, "realtimeclock") == 0) {
-                if (node->child_count != 0) {
-                    fprintf(stderr,
-                            "Type error: realtimeclock expects no arguments at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_DOUBLE;
-            } else if (strcasecmp(name, "httpsession") == 0) {
-                if (node->child_count != 0) {
-                    fprintf(stderr,
-                            "Type error: httpsession expects no arguments at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_INT32;
-            } else if (strcasecmp(name, "httpclose") == 0) {
-                if (node->child_count != 1 || !isIntlikeType(analyzeExpr(node->children[0], scopes))) {
-                    fprintf(stderr,
-                            "Type error: httpclose expects (session:int) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_VOID;
-            } else if (strcasecmp(name, "httpsetheader") == 0) {
-                if (node->child_count != 3) {
-                    fprintf(stderr,
-                            "Type error: httpsetheader expects (session:int, name:string, value:string) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                } else {
-                    if (!isIntlikeType(analyzeExpr(node->children[0], scopes)) ||
-                        !isPascalStringType(analyzeExpr(node->children[1], scopes)) ||
-                        !isPascalStringType(analyzeExpr(node->children[2], scopes))) {
-                        fprintf(stderr,
-                                "Type error: httpsetheader argument types are (int, string, string) at line %d, column %d\n",
-                                node->token.line, node->token.column);
-                        clike_error_count++;
-                    }
-                }
-                t = TYPE_VOID;
-            } else if (strcasecmp(name, "httpclearheaders") == 0) {
-                if (node->child_count != 1 || !isIntlikeType(analyzeExpr(node->children[0], scopes))) {
-                    fprintf(stderr,
-                            "Type error: httpclearheaders expects (session:int) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_VOID;
-            } else if (strcasecmp(name, "httpsetoption") == 0) {
-                if (node->child_count != 3) {
-                    fprintf(stderr,
-                            "Type error: httpsetoption expects (session:int, key:string, value:int|string) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                } else {
-                    VarType a0 = analyzeExpr(node->children[0], scopes);
-                    VarType a1 = analyzeExpr(node->children[1], scopes);
-                    VarType a2 = analyzeExpr(node->children[2], scopes);
-                    if (!isIntlikeType(a0) || !isPascalStringType(a1) ||
-                        !(isIntlikeType(a2) || isPascalStringType(a2))) {
-                        fprintf(stderr,
-                                "Type error: httpsetoption expects (int, string, int|string) at line %d, column %d\n",
-                                node->token.line, node->token.column);
-                        clike_error_count++;
-                    }
-                }
-                t = TYPE_VOID;
-            } else if (strcasecmp(name, "httpgetlastheaders") == 0) {
-                if (node->child_count != 1 || !isIntlikeType(analyzeExpr(node->children[0], scopes))) {
-                    fprintf(stderr,
-                            "Type error: httpgetlastheaders expects (session:int) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_UNICODE_STRING;
-            } else if (strcasecmp(name, "httpgetheader") == 0) {
-                if (node->child_count != 2) {
-                    fprintf(stderr,
-                            "Type error: httpgetheader expects (session:int, name:string) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                } else {
-                    VarType a0 = analyzeExpr(node->children[0], scopes);
-                    VarType a1 = analyzeExpr(node->children[1], scopes);
-                    if (!isIntlikeType(a0) || !isPascalStringType(a1)) {
-                        fprintf(stderr,
-                                "Type error: httpgetheader expects (int, string) at line %d, column %d\n",
-                                node->token.line, node->token.column);
-                        clike_error_count++;
-                    }
-                }
-                t = TYPE_UNICODE_STRING;
-            } else if (strcasecmp(name, "httperrorcode") == 0) {
-                if (node->child_count != 1 || !isIntlikeType(analyzeExpr(node->children[0], scopes))) {
-                    fprintf(stderr,
-                            "Type error: httperrorcode expects (session:int) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_INT32;
-            } else if (strcasecmp(name, "httplasterror") == 0) {
-                if (node->child_count != 1 || !isIntlikeType(analyzeExpr(node->children[0], scopes))) {
-                    fprintf(stderr,
-                            "Type error: httplasterror expects (session:int) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_UNICODE_STRING;
-            } else if ((strcasecmp(name, "httprequest") == 0)) {
-                // We leave flexible checking for now; ensure it returns int
-                t = TYPE_INT32;
-            } else if ((strcasecmp(name, "httprequesttofile") == 0)) {
-                // httprequesttofile(session:int, method:string, url:string, body:string|mstream|nil, out:string)
-                if (node->child_count != 5) {
-                    fprintf(stderr,
-                            "Type error: httprequesttofile expects 5 arguments at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                } else {
-                    VarType a0 = analyzeExpr(node->children[0], scopes);
-                    VarType a1 = analyzeExpr(node->children[1], scopes);
-                    VarType a2 = analyzeExpr(node->children[2], scopes);
-                    VarType a3 = analyzeExpr(node->children[3], scopes);
-                    VarType a4 = analyzeExpr(node->children[4], scopes);
-                    if (!isIntlikeType(a0) || !isPascalStringType(a1) || !isPascalStringType(a2) ||
-                        !(isPascalStringType(a3) || a3 == TYPE_MEMORYSTREAM || a3 == TYPE_NIL) ||
-                        !isPascalStringType(a4)) {
-                        fprintf(stderr,
-                                "Type error: httprequesttofile expects (int, string, string, string|mstream|nil, string) at line %d, column %d\n",
-                                node->token.line, node->token.column);
-                        clike_error_count++;
-                    }
-                }
-                t = TYPE_INT32;
-            } else if ((strcasecmp(name, "httprequestasync") == 0)) {
-                if (node->child_count != 4) {
-                    fprintf(stderr,
-                            "Type error: httprequestasync expects 4 arguments at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_TASK;
-            } else if ((strcasecmp(name, "httprequestasynctofile") == 0)) {
-                if (node->child_count != 5) {
-                    fprintf(stderr,
-                            "Type error: httprequestasynctofile expects 5 arguments at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_TASK;
-            } else if (strcasecmp(name, "httptryawait") == 0) {
-                if (node->child_count != 2 || analyzeExpr(node->children[0], scopes) != TYPE_TASK) {
-                    fprintf(stderr,
-                            "Type error: httptryawait expects (id:task, out:mstream) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_INT32;
-            } else if (strcasecmp(name, "httpisdone") == 0) {
-                if (node->child_count != 1 || analyzeExpr(node->children[0], scopes) != TYPE_TASK) {
-                    fprintf(stderr,
-                            "Type error: httpisdone expects (id:task) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_INT32;
-            } else if ((strcasecmp(name, "httpsession") == 0 || strcasecmp(name, "httprequest") == 0) &&
-                       (t == TYPE_UNKNOWN || t == TYPE_VOID)) {
-                t = TYPE_INT32;
-            } else if (strcasecmp(name, "taskspawn") == 0) {
-                // VM 2.0 Phase 5a (Docs/pscal_vm2_plan.md Sec 6.1): variadic
-                // -- TaskSpawn(fn, args...) -- fn may be a function pointer
-                // (&func), a procedure-name string, or a raw entry offset,
-                // so only the arity floor is checked here; the VM builtin
-                // itself validates fn's shape at call time.
-                if (node->child_count < 1) {
-                    fprintf(stderr,
-                            "Type error: taskspawn expects at least 1 argument (a procedure or closure) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_TASK;
-            } else if (strcasecmp(name, "taskawait") == 0) {
-                if (node->child_count != 1 || analyzeExpr(node->children[0], scopes) != TYPE_TASK) {
-                    fprintf(stderr,
-                            "Type error: taskawait expects (task) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_INT32;
-            } else if (strcasecmp(name, "taskdone") == 0) {
-                if (node->child_count != 1 || analyzeExpr(node->children[0], scopes) != TYPE_TASK) {
-                    fprintf(stderr,
-                            "Type error: taskdone expects (task) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_INT32;
-            } else if (strcasecmp(name, "taskcancel") == 0) {
-                if (node->child_count != 1 || analyzeExpr(node->children[0], scopes) != TYPE_TASK) {
-                    fprintf(stderr,
-                            "Type error: taskcancel expects (task) at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_INT32;
-            } else if (strcasecmp(name, "channelcreate") == 0) {
-                if (node->child_count != 1) {
-                    fprintf(stderr,
-                            "Type error: channelcreate expects 1 argument at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-                t = TYPE_CHANNEL;
-            }
-            for (int i = 0; i < node->child_count; ++i) {
-                analyzeExpr(node->children[i], scopes);
-            }
-            if (strcasecmp(name, "mstreamcreate") == 0) {
-                if (node->child_count != 0) {
-                    fprintf(stderr,
-                            "Type error: mstreamcreate expects no arguments at line %d, column %d\n",
-                            node->token.line,
-                            node->token.column);
-                    clike_error_count++;
-                }
-            } else if (strcasecmp(name, "mstreamloadfromfile") == 0 ||
-                       strcasecmp(name, "mstreamsavetofile") == 0) {
-                if (node->child_count != 2) {
-                    fprintf(stderr,
-                            "Type error: %s expects 2 arguments at line %d, column %d\n",
-                            name,
-                            node->token.line,
-                            node->token.column);
-                    clike_error_count++;
-                } else {
-                    if (node->children[0]->var_type != TYPE_POINTER) {
-                        fprintf(stderr,
-                                "Type error: first argument to %s must be a pointer at line %d, column %d\n",
-                                name,
-                                node->token.line,
-                                node->token.column);
-                        clike_error_count++;
-                    }
-                    if (!isPascalStringType(node->children[1]->var_type)) {
-                        fprintf(stderr,
-                                "Type error: second argument to %s must be a string at line %d, column %d\n",
-                                name,
-                                node->token.line,
-                                node->token.column);
-                        clike_error_count++;
-                    }
-                }
-            } else if (strcasecmp(name, "mstreamfree") == 0) {
-                if (node->child_count != 1 || node->children[0]->var_type != TYPE_POINTER) {
-                    fprintf(stderr,
-                            "Type error: mstreamfree expects a pointer argument at line %d, column %d\n",
-                            node->token.line,
-                            node->token.column);
-                    clike_error_count++;
-                }
-            } else if (strcasecmp(name, "mstreambuffer") == 0) {
-                if (node->child_count != 1 || node->children[0]->var_type != TYPE_MEMORYSTREAM) {
-                    fprintf(stderr,
-                            "Type error: mstreambuffer expects an mstream argument at line %d, column %d\n",
-                            node->token.line,
-                            node->token.column);
-                    clike_error_count++;
-                }
-            }
-            free(name);
-            node->var_type = t;
-            return t;
-        }
-        case TCAST_ARRAY_ACCESS: {
-            ASTNodeClike *arrDecl = NULL;
-            if (node->left) {
-                analyzeExpr(node->left, scopes);
-                if (node->left->type == TCAST_IDENTIFIER) {
-                    char *name = tokenToCString(node->left->token);
-                    arrDecl = ssGetDecl(scopes, name);
-                    free(name);
-                } else if (node->left->is_array) {
-                    arrDecl = node->left;
-                }
-            }
-            for (int i = 0; i < node->child_count; ++i) {
-                VarType idxType = analyzeExpr(node->children[i], scopes);
-                /* A field's type isn't worked out here (s.k and p->k are TYPE_UNKNOWN), so an
-                 * index of unknown type is left to the VM, as an assignment from one is:
-                 * v[p->k] was refused while k = p->k; v[k] was not. */
-                if (idxType != TYPE_UNKNOWN && !isIntlikeType(idxType)) {
-                    fprintf(stderr,
-                            "Type error: array index must be integer at line %d, column %d\n",
-                            node->children[i]->token.line,
-                            node->children[i]->token.column);
-                    clike_error_count++;
-                }
-            }
-            if (arrDecl && arrDecl->is_array) {
-                if (arrDecl->dim_count > node->child_count) {
-                    node->is_array = 1;
-                    node->dim_count = arrDecl->dim_count - node->child_count;
-                    node->element_type = arrDecl->element_type;
-                    node->var_type = TYPE_ARRAY;
-                    if (arrDecl->array_dims) {
-                        node->array_dims = (int*)malloc(sizeof(int) * node->dim_count);
-                        for (int i = 0; i < node->dim_count; ++i) {
-                            node->array_dims[i] = arrDecl->array_dims[i + node->child_count];
-                        }
-                    }
-                } else {
-                    node->var_type = arrDecl->element_type;
-                }
-            } else {
-                node->var_type = TYPE_UNKNOWN;
-            }
-            return node->var_type;
-        }
-        case TCAST_MEMBER:
-            analyzeExpr(node->left, scopes);
-            node->var_type = TYPE_UNKNOWN;
-            return TYPE_UNKNOWN;
-        case TCAST_THREAD_SPAWN: {
-            if (node->left) {
-                VarType ct = analyzeExpr(node->left, scopes);
-                if (node->left->type != TCAST_CALL) {
-                    fprintf(stderr,
-                            "Type error: spawn expects function call at line %d, column %d\n",
-                            node->left->token.line, node->left->token.column);
-                    clike_error_count++;
-                } else {
-                    if (ct != TYPE_VOID && ct != TYPE_UNKNOWN) {
-                        fprintf(stderr,
-                                "Type error: spawned function must return void at line %d, column %d\n",
-                                node->left->token.line, node->left->token.column);
-                        clike_error_count++;
-                    }
-                    if (node->left->child_count > 0) {
-                        fprintf(stderr,
-                                "Type warning: arguments to spawned function ignored at line %d, column %d\n",
-                                node->left->token.line, node->left->token.column);
-                    }
-                }
-            }
-            node->var_type = TYPE_INT32;
-            return TYPE_INT32;
+            ClikeType t = check(n->left);
+            if (isUnknown(&t)) return t;
+            if (clikeIsInt(&t) || (clikeIsReal(&t) && n->token.type != CLIKE_TOKEN_TILDE)) return clikeScalar(clikePromotedType(t.base));
+            char name[96];
+            problem("Type", &n->token, "'%.*s' does not work on a %s", n->token.length, n->token.lexeme, label(&t, name, sizeof(name)));
+            return unknownType();
         }
         default:
-            return TYPE_UNKNOWN;
+            return unknownType();
     }
 }
 
-static void analyzeStmt(ASTNodeClike *node, ScopeStack *scopes, VarType retType) {
-    if (!node) return;
-    switch (node->type) {
-        case TCAST_VAR_DECL: {
-            char *name = tokenToCString(node->token);
-            ssAdd(scopes, name, node->var_type, node, node->is_const);
-            free(name);
-            if (node->left) {
-                VarType initType = analyzeExpr(node->left, scopes);
-                VarType declType = node->var_type;
-                if (declType == TYPE_ARRAY && node->element_type == TYPE_CHAR &&
-                    node->left->type == TCAST_STRING) {
-                    initType = declType;
-                }
-                if (!canAssignToType(declType,
-                                     initType,
-                                     isCharPointerDecl(node))) {
-                    fprintf(stderr,
-                            "Type error: cannot assign %s to %s at line %d, column %d\n",
-                            varTypeToString(initType), varTypeToString(declType),
-                            node->left->token.line, node->left->token.column);
-                    clike_error_count++;
+// Works out and notes an expression's type. The VM's comparisons and some builtins give a boolean where
+// C has an int: ctype is the int, var_type says it is a boolean there.
+static ClikeType check(ASTNodeClike *n) {
+    if (!n) return unknownType();
+    ClikeType t = typeOf(n);
+    bool truth = isPlain(&t) && t.base == TYPE_BOOLEAN;
+    if (truth) t.base = TYPE_INT32;
+    if ((n->type == TCAST_BINOP || n->type == TCAST_UNOP) && isTruthOperator(n->token.type)) truth = true;
+    clikeSetType(n, t);
+    if (truth && n->type != TCAST_IDENTIFIER) n->var_type = TYPE_BOOLEAN;
+    return t;
+}
+
+// ---- Declarations and statements ----
+
+static void checkStruct(ClikeStruct *record, const ClikeToken *at);
+
+// Works out a declaration's dimensions and refuses a type that no variable can have.
+static void checkDeclaredType(ASTNodeClike *decl, bool may_be_dynamic) {
+    ClikeType t = decl->ctype;
+    const ClikeToken *name = &decl->token;
+    for (int i = 0; i < decl->dim_count; i++) {
+        ASTNodeClike *size = decl->array_dim_exprs[i];
+        long long value = 0;
+        if (!size) {
+            if (i == 0 && decl->type == TCAST_PARAM) continue;
+            if (i == 0 && decl->type == TCAST_VAR_DECL && decl->left && decl->left->type == TCAST_STRING && t.dims == 1) {
+                t.dim[0] = decl->left->token.length + 1;
+                continue;
+            }
+            problem("Type", name, "array '%.*s' needs a size", name->length, name->lexeme);
+            t.base = TYPE_UNKNOWN;
+            continue;
+        }
+        ClikeType size_type = check(size);
+        if (clikeConstValue(size, &value)) {
+            if (value <= 0 || value > INT_MAX) {
+                problem("Type", &size->token, "array '%.*s' cannot have the size %lld", name->length, name->lexeme, value);
+                t.base = TYPE_UNKNOWN;
+            }
+            t.dim[i] = (int)value;
+        } else if (!isUnknown(&size_type) && !clikeIsInt(&size_type)) {
+            problem("Type", &size->token, "an array's size must be a whole number");
+            t.base = TYPE_UNKNOWN;
+        } else if (!may_be_dynamic || t.dims > 1) {
+            problem("Type", &size->token, "the size of array '%.*s' must be a constant", name->length, name->lexeme);
+            t.base = TYPE_UNKNOWN;
+        }
+    }
+    if (decl->type == TCAST_PARAM && t.dims > 0) {
+        // An array parameter is a pointer: to the first element, or with more dimensions to all of it
+        if (t.dims > 1) {
+            t.whole = true;
+        } else if (t.pointer) {
+            problem("Type", name, "a parameter that is an array of pointers is not supported");
+            t.base = TYPE_UNKNOWN;
+        } else {
+            t.dims = 0;
+            t.dim[0] = 0;
+            t.pointer = true;
+        }
+        t.const_target = decl->is_const;
+        decl->is_const = 0;
+    }
+    if (t.base == TYPE_VOID && !t.pointer) {
+        problem("Type", name, "variable '%.*s' cannot be void", name->length, name->lexeme);
+        t.base = TYPE_UNKNOWN;
+    }
+    if (t.base == TYPE_RECORD && !t.pointer && !t.whole) checkStruct(t.record, name);
+    clikeSetType(decl, t);
+}
+
+static void checkStruct(ClikeStruct *record, const ClikeToken *at) {
+    if (!record || record->checked) return;
+    if (!record->decl) {
+        problem("Type", at, "struct '%s' is not defined", record->name);
+        record->checked = true;
+        return;
+    }
+    if (record->checking) {
+        problem("Type", at, "struct '%s' cannot hold itself; use a pointer", record->name);
+        return;
+    }
+    record->checking = true;
+    for (int i = 0; i < record->decl->child_count; i++) {
+        ASTNodeClike *field = record->decl->children[i];
+        for (int k = 0; k < i; k++) {
+            const ClikeToken *other = &record->decl->children[k]->token;
+            if (sameName(&field->token, other->lexeme, other->length)) {
+                problem("Scope", &field->token, "duplicate field '%.*s'", field->token.length, field->token.lexeme);
+            } else if (sameNameAnyCase(&field->token, other->lexeme, other->length)) {
+                field->name_tag = i + 1; // The VM ignores case in a field's name
+            }
+        }
+        checkDeclaredType(field, false);
+    }
+    record->checking = false;
+    record->checked = true;
+}
+
+static void checkVariable(ASTNodeClike *decl, bool local) {
+    checkDeclaredType(decl, local && !inSwitch);
+    if (decl->left) {
+        // C's `int x = x;` names the new x, whose value is not set yet; here it is the outer one
+        ClikeType from = check(decl->left);
+        const ClikeType *to = &decl->ctype;
+        bool text_into_array = decl->left->type == TCAST_STRING && isArrayType(to) && to->dims == 1 && !to->pointer && to->base == TYPE_CHAR;
+        if (text_into_array) {
+            if (decl->left->token.length > to->dim[0]) {
+                problem("Type", &decl->left->token, "the text is longer than the array");
+            }
+        } else if (!isUnknown(to) && !fits(to, decl->left, false)) {
+            refuseAssignment(&decl->left->token, to, &from);
+        }
+        long long value;
+        if (decl->is_const && clikeIsInt(to) && clikeConstValue(decl->left, &value)) {
+            decl->has_value = true;
+            decl->value = clikeWrapToType(value, to->base);
+        }
+    }
+    declare(decl);
+}
+
+static void checkStatement(ASTNodeClike *n);
+
+static void checkBody(ASTNodeClike *n) {
+    bool outer = inSwitch;
+    inSwitch = false;
+    checkStatement(n);
+    inSwitch = outer;
+}
+
+static void checkLoopBody(ASTNodeClike *n) {
+    loopDepth++;
+    breakDepth++;
+    checkBody(n);
+    loopDepth--;
+    breakDepth--;
+}
+
+// A label of a switch on a str: a string that no earlier branch has.
+static void checkTextLabel(ASTNodeClike *n, int at) {
+    ASTNodeClike *text = n->children[at]->left;
+    if (!isUnknown(&text->ctype) && !clikeIsText(&text->ctype)) {
+        problem("Type", &text->token, "a case label must be a string here, as the switch is on a str");
+    }
+    for (int i = 0; i < at; i++) {
+        const ASTNodeClike *other = n->children[i]->left;
+        if (text->type == TCAST_STRING && other && other->type == TCAST_STRING && other->token.length == text->token.length &&
+            memcmp(other->token.lexeme, text->token.lexeme, (size_t)text->token.length) == 0) {
+            problem("Type", &text->token, "duplicate case value \"%.*s\"", text->token.length, text->token.lexeme);
+            return;
+        }
+    }
+}
+
+static void checkSwitch(ASTNodeClike *n) {
+    ClikeType value = check(n->left);
+    bool text = clikeIsText(&value);
+    if (!isUnknown(&value) && !clikeIsInt(&value) && !text) {
+        char name[96];
+        problem("Type", &n->left->token, "switch needs a whole number, a character or a str, not a %s", label(&value, name, sizeof(name)));
+    }
+    int outer = openScope();
+    bool outer_switch = inSwitch;
+    breakDepth++;
+    ASTNodeClike *fallback = NULL;
+    for (int i = 0; i < n->child_count; i++) {
+        ASTNodeClike *branch = n->children[i];
+        inSwitch = false;
+        if (branch->left && text) {
+            check(branch->left);
+            checkTextLabel(n, i);
+        } else if (branch->left) {
+            check(branch->left);
+            long long label_value, other;
+            bool known = clikeConstValue(branch->left, &label_value);
+            if (!known && isOneCharText(branch->left)) {
+                label_value = (unsigned char)branch->left->token.lexeme[0];
+                known = true;
+            }
+            if (!known) {
+                problem("Type", &branch->left->token, "a case label must be a whole-number constant");
+            } else {
+                branch->has_value = true;
+                branch->value = label_value;
+                for (int k = 0; k < i; k++) {
+                    if (n->children[k]->has_value && (other = n->children[k]->value) == label_value) {
+                        problem("Type", &branch->left->token, "duplicate case value %lld", other);
+                        break;
+                    }
                 }
             }
+        } else if (fallback) {
+            problem("Type", &branch->token, "a switch has only one default");
+        } else {
+            fallback = branch;
+        }
+        for (int k = 0; k < branch->child_count; k++) {
+            inSwitch = true;
+            if (branch->children[k]->type == TCAST_VAR_DECL) checkVariable(branch->children[k], true);
+            else checkBody(branch->children[k]);
+        }
+    }
+    breakDepth--;
+    inSwitch = outer_switch;
+    closeScope(outer);
+}
+
+static void checkStatement(ASTNodeClike *n) {
+    if (!n) return;
+    switch (n->type) {
+        case TCAST_COMPOUND: {
+            int outer = openScope();
+            for (int i = 0; i < n->child_count; i++) checkStatement(n->children[i]);
+            closeScope(outer);
             break;
         }
-        case TCAST_STRUCT_DECL:
+        case TCAST_VAR_DECL:
+            checkVariable(n, true);
             break;
-        case TCAST_COMPOUND:
-            ssPush(scopes);
-            for (int i = 0; i < node->child_count; ++i) {
-                analyzeStmt(node->children[i], scopes, retType);
-            }
-            ssPop(scopes);
+        case TCAST_EXPR_STMT:
+            check(n->left);
             break;
         case TCAST_IF:
-            analyzeExpr(node->left, scopes);
-            analyzeScopedStmt(node->right, scopes, retType);
-            analyzeScopedStmt(node->third, scopes, retType);
+            checkCondition(n->left);
+            checkBody(n->right);
+            checkBody(n->third);
             break;
         case TCAST_WHILE:
-            analyzeExpr(node->left, scopes);
-            analyzeScopedStmt(node->right, scopes, retType);
-            break;
-        case TCAST_FOR:
-            ssPush(scopes);
-            if (node->left) {
-                if (node->left->type == TCAST_VAR_DECL) {
-                    analyzeStmt(node->left, scopes, retType);
-                } else if (node->left->type == TCAST_COMPOUND) {
-                    for (int i = 0; i < node->left->child_count; ++i) {
-                        analyzeStmt(node->left->children[i], scopes, retType);
-                    }
-                } else {
-                    analyzeExpr(node->left, scopes);
-                }
-            }
-            if (node->right) analyzeExpr(node->right, scopes);
-            if (node->third) analyzeExpr(node->third, scopes);
-            if (node->child_count > 0) analyzeStmt(node->children[0], scopes, retType);
-            ssPop(scopes);
+            checkCondition(n->left);
+            checkLoopBody(n->right);
             break;
         case TCAST_DO_WHILE:
-            analyzeScopedStmt(node->right, scopes, retType);
-            analyzeExpr(node->left, scopes);
+            checkLoopBody(n->right);
+            checkCondition(n->left);
             break;
-        case TCAST_SWITCH:
-            analyzeExpr(node->left, scopes);
-            for (int i = 0; i < node->child_count; ++i) {
-                ASTNodeClike *c = node->children[i];
-                ssPush(scopes);
-                analyzeExpr(c->left, scopes);
-                for (int j = 0; j < c->child_count; ++j) {
-                    analyzeStmt(c->children[j], scopes, retType);
-                }
-                ssPop(scopes);
+        case TCAST_FOR: {
+            int outer = openScope();
+            if (n->left && n->left->type == TCAST_COMPOUND) {
+                for (int i = 0; i < n->left->child_count; i++) checkStatement(n->left->children[i]);
+            } else {
+                checkStatement(n->left);
             }
-            analyzeScopedStmt(node->right, scopes, retType);
+            checkCondition(n->right);
+            checkStatement(n->third);
+            for (int i = 0; i < n->child_count; i++) checkLoopBody(n->children[i]);
+            closeScope(outer);
+            break;
+        }
+        case TCAST_SWITCH:
+            checkSwitch(n);
             break;
         case TCAST_BREAK:
+            if (breakDepth == 0) problem("Type", &n->token, "break outside a loop or a switch");
+            break;
         case TCAST_CONTINUE:
+            if (loopDepth == 0) problem("Type", &n->token, "continue outside a loop");
             break;
         case TCAST_RETURN: {
-            VarType t = TYPE_VOID;
-            if (node->left) t = analyzeExpr(node->left, scopes);
-            if (retType == TYPE_VOID) {
-                if (t != TYPE_VOID && t != TYPE_UNKNOWN) {
-                    fprintf(stderr,
-                            "Type error: returning value from void function at line %d, column %d\n",
-                            node->token.line, node->token.column);
-                    clike_error_count++;
-                }
-            } else if (!canAssignToType(retType, t, 0)) {
-                fprintf(stderr,
-                        "Type error: return type %s does not match %s at line %d, column %d\n",
-                        varTypeToString(t), varTypeToString(retType),
-                        node->token.line, node->token.column);
-                clike_error_count++;
+            const ClikeType *result = &currentFunction->ctype;
+            const ClikeToken *name = &currentFunction->token;
+            if (!n->left) {
+                if (!isVoid(result)) problem("Type", &n->token, "'%.*s' has to return a value", name->length, name->lexeme);
+                break;
+            }
+            ClikeType value = check(n->left);
+            if (isVoid(result)) {
+                problem("Type", &n->token, "'%.*s' is void and cannot return a value", name->length, name->lexeme);
+            } else if (!fits(result, n->left, false)) {
+                char a[96], b[96];
+                problem("Type", &n->token, "return type %s does not match %s", label(&value, a, sizeof(a)),
+                        label(result, b, sizeof(b)));
             }
             break;
         }
-        case TCAST_EXPR_STMT:
-            if (node->left) analyzeExpr(node->left, scopes);
-            break;
         case TCAST_THREAD_JOIN: {
-            if (node->left) {
-                VarType t = analyzeExpr(node->left, scopes);
-                if (!isIntlikeType(t)) {
-                    fprintf(stderr,
-                            "Type error: join expects integer thread id at line %d, column %d\n",
-                            node->left->token.line, node->left->token.column);
-                    clike_error_count++;
-                }
-            }
+            ClikeType t = check(n->left);
+            if (!isUnknown(&t) && !clikeIsInt(&t)) problem("Type", &n->token, "join expects a thread's number (an int)");
             break;
         }
         default:
-            if (node->type == TCAST_ASSIGN) {
-                analyzeExpr(node, scopes);
-            }
+            check(n);
             break;
     }
 }
 
-static void analyzeFunction(ASTNodeClike *func) {
-    if (!func || !func->right) return;
-    ScopeStack *scopes = (ScopeStack *)calloc(1, sizeof(ScopeStack));
-    if (!scopes) {
-        return;
-    }
-
-    // Global scope available to all functions
-    ssPush(scopes);
-    for (int i = 0; i < globalVars.count; ++i) {
-        ssAdd(scopes,
-              globalVars.entries[i].name,
-              globalVars.entries[i].type,
-              globalVars.entries[i].decl,
-              globalVars.entries[i].is_const);
-    }
-
-    // Function scope for parameters/local variables
-    ssPush(scopes);
-    if (func->left) {
-        for (int i = 0; i < func->left->child_count; ++i) {
-            ASTNodeClike *p = func->left->children[i];
-            char *name = tokenToCString(p->token);
-            ssAdd(scopes, name, p->var_type, p, p->is_const);
-            free(name);
-        }
-    }
-    analyzeStmt(func->right, scopes, func->var_type);
-    while (scopes->depth > 0) ssPop(scopes);
-    free(scopes);
+static void checkFunction(ASTNodeClike *function) {
+    if (!function->right) return;
+    int outer = openScope();
+    currentFunction = function;
+    loopDepth = breakDepth = 0;
+    inSwitch = false;
+    for (int i = 0; i < function->left->child_count; i++) declare(function->left->children[i]);
+    // The body's own block is the parameters' scope: `int f(int a) { int a; }` declares a twice
+    for (int i = 0; i < function->right->child_count; i++) checkStatement(function->right->children[i]);
+    currentFunction = NULL;
+    closeScope(outer);
 }
 
-void analyzeSemanticsClike(ASTNodeClike *program, const char *current_path) {
-    if (!program) return;
-    functionCount = 0;
-    clearDefinedFunctionNames();
-    registerBuiltinFunctions();
-
-    typedef struct {
-        ASTNodeClike *prog;
-        char *source;
-        char *allocated_path;
-    } ImportModule;
-
-    ImportModule *modules = NULL;
-    if (clike_import_count > 0) {
-        modules = (ImportModule *)malloc(sizeof(ImportModule) * clike_import_count);
+static bool sameSignature(const ASTNodeClike *a, const ASTNodeClike *b) {
+    if (!clikeSameType(&a->ctype, &b->ctype)) return false;
+    if (a->left->child_count == 0 || b->left->child_count == 0) return true; // int f(); says nothing of them
+    if (a->left->child_count != b->left->child_count) return false;
+    for (int i = 0; i < a->left->child_count; i++) {
+        if (!clikeSameType(&a->left->children[i]->ctype, &b->left->children[i]->ctype)) return false;
     }
+    return true;
+}
 
-    for (int i = 0; i < clike_import_count; ++i) {
-        const char *orig_path = clike_imports[i];
-        if (current_path && strcmp(orig_path, current_path) == 0) {
-            modules[i].prog = NULL;
-            modules[i].source = NULL;
-            modules[i].allocated_path = NULL;
-            continue;
-        }
-        const char *path = orig_path;
-        char *allocated_path = clikeResolveImportPath(orig_path);
-        FILE *f = allocated_path ? fopen(allocated_path, "rb") : NULL;
-        if (f) path = allocated_path;
-        if (!f) {
-            fprintf(stderr, "Could not open import '%s'\n", orig_path);
-            modules[i].prog = NULL;
-            modules[i].source = NULL;
-            modules[i].allocated_path = NULL;
-            continue;
-        }
-        fseek(f, 0, SEEK_END);
-        long len = ftell(f);
-        rewind(f);
-        char *src = (char *)malloc(len + 1);
-        if (!src) {
-            fclose(f);
-            free(allocated_path);
-            modules[i].prog = NULL;
-            modules[i].source = NULL;
-            modules[i].allocated_path = NULL;
-            continue;
-        }
-        size_t bytes_read = fread(src, 1, len, f);
-        if (bytes_read != (size_t)len) {
-            fprintf(stderr, "Error reading module '%s'\n", path);
-            free(src);
-            fclose(f);
-            free(allocated_path);
-            modules[i].prog = NULL;
-            modules[i].source = NULL;
-            modules[i].allocated_path = NULL;
-            continue;
-        }
-        src[len] = '\0';
-        fclose(f);
-
-        ParserClike p; initParserClike(&p, src);
-        ASTNodeClike *modProg = parseProgramClike(&p);
-        freeParserClike(&p);
-
-        modules[i].prog = modProg;
-        modules[i].source = src;
-        modules[i].allocated_path = allocated_path;
-    }
-
-    for (int i = 0; i < clike_import_count; ++i) {
-        if (!modules[i].prog) continue;
-        for (int j = 0; j < modules[i].prog->child_count; ++j) {
-            ASTNodeClike *decl = modules[i].prog->children[j];
-            if (decl->type == TCAST_FUN_DECL) {
-                char *name = tokenToCString(decl->token);
-                int has_body = decl->right != NULL;
-                registerFunctionSignature(name, decl->var_type, has_body,
-                                          decl->token.line, decl->token.column);
-            }
-        }
-    }
-
-    for (int i = 0; i < program->child_count; ++i) {
-        ASTNodeClike *decl = program->children[i];
-        if (decl->type == TCAST_FUN_DECL) {
-            char *name = tokenToCString(decl->token);
-            int has_body = decl->right != NULL;
-            registerFunctionSignature(name, decl->var_type, has_body,
-                                      decl->token.line, decl->token.column);
-        }
-    }
-
-    // Process global variable declarations so functions can reference them.
-    globalVars.count = 0;
-    ScopeStack *globalsScope = (ScopeStack *)calloc(1, sizeof(ScopeStack));
-    if (!globalsScope) {
-        if (modules) {
-            for (int i = 0; i < clike_import_count; ++i) {
-                if (modules[i].prog) freeASTClike(modules[i].prog);
-                if (modules[i].source) free(modules[i].source);
-                if (modules[i].allocated_path) free(modules[i].allocated_path);
-            }
-            free(modules);
-        }
-        return;
-    }
-    ssPush(globalsScope);
-    registerPredeclaredStreamGlobals(globalsScope);
-    for (int i = 0; i < clike_import_count; ++i) {
-        if (!modules[i].prog) continue;
-        for (int j = 0; j < modules[i].prog->child_count; ++j) {
-            ASTNodeClike *decl = modules[i].prog->children[j];
-            if (decl->type == TCAST_VAR_DECL) {
-                char *name = tokenToCString(decl->token);
-                if (ssAdd(globalsScope, name, decl->var_type, decl, decl->is_const)) {
-                    vtAdd(&globalVars, name, decl->var_type, decl, decl->is_const);
-                }
-                if (decl->left) analyzeExpr(decl->left, globalsScope);
-                free(name);
-            }
-        }
-    }
-    for (int i = 0; i < program->child_count; ++i) {
-        ASTNodeClike *decl = program->children[i];
-        if (decl->type == TCAST_VAR_DECL) {
-            char *name = tokenToCString(decl->token);
-            if (ssAdd(globalsScope, name, decl->var_type, decl, decl->is_const)) {
-                vtAdd(&globalVars, name, decl->var_type, decl, decl->is_const);
-            }
-            if (decl->left) analyzeExpr(decl->left, globalsScope);
-            free(name);
-        }
-    }
-    ssPop(globalsScope);
-
-    for (int i = 0; i < clike_import_count; ++i) {
-        if (!modules[i].prog) continue;
-        for (int j = 0; j < modules[i].prog->child_count; ++j) {
-            ASTNodeClike *decl = modules[i].prog->children[j];
-            if (decl->type == TCAST_FUN_DECL) analyzeFunction(decl);
-        }
-    }
-
-    for (int i = 0; i < program->child_count; ++i) {
-        ASTNodeClike *decl = program->children[i];
-        if (decl->type == TCAST_FUN_DECL) analyzeFunction(decl);
-    }
-
-    for (int i = 0; i < clike_import_count; ++i) {
-        if (modules[i].prog) freeASTClike(modules[i].prog);
-        if (modules[i].source) free(modules[i].source);
-        if (modules[i].allocated_path) free(modules[i].allocated_path);
-    }
-    free(modules);
-    free(globalsScope);
-
-    for (int i = 0; i < functionCount; ++i) {
-        if (functions[i].has_definition && functions[i].name &&
-            definedFunctionCount < (int)(sizeof(definedFunctionNames) / sizeof(definedFunctionNames[0]))) {
-            char *copy = strdup(functions[i].name);
-            if (copy) definedFunctionNames[definedFunctionCount++] = copy;
-        }
-        free(functions[i].name);
-        functions[i].name = NULL;
+static void declareFunction(ASTNodeClike *decl) {
+    Function *known = findFunction(&decl->token);
+    const ClikeToken *name = &decl->token;
+    if (!known) {
+        PUSH(functions, (Function){decl, false});
+    } else if (decl->right && known->decl->right) {
+        problem("Scope", name, "duplicate function definition '%.*s'", name->length, name->lexeme);
+    } else if (decl->right) {
+        known->decl = decl;
     }
 }
+
+// Works out the types of a function's parameters and result, the first time it is met.
+static void checkSignature(ASTNodeClike *decl) {
+    if (decl->checked) return;
+    decl->checked = true;
+    for (int i = 0; i < decl->left->child_count; i++) checkDeclaredType(decl->left->children[i], false);
+    if (isRecord(&decl->ctype)) checkStruct(decl->ctype.record, &decl->token);
+    const ClikeToken *name = &decl->token;
+    Function *known = findFunction(name);
+    if (!known || known->decl == decl || isBuiltinName(name)) return;
+    checkSignature(known->decl);
+    if (!sameSignature(decl, known->decl)) {
+        problem("Scope", name, "'%.*s' is declared with other types at line %d", name->length, name->lexeme,
+                known->decl->token.line);
+    }
+}
+
+// ---- Imports ----
 
 static char *clikeImportInDir(const char *dir, const char *orig_path) {
     size_t len = strlen(dir) + 1 + strlen(orig_path) + 1;
@@ -1401,7 +1684,16 @@ static char *clikeImportInDir(const char *dir, const char *orig_path) {
     return NULL;
 }
 
-char *clikeResolveImportPath(const char *orig_path) {
+/* Where an import is: beside the file that imports it, the path as given, CLIKE_LIB_DIR, lib/clike
+ * above the binary, then the install root. A malloc'd path, or NULL if none opens. */
+static char *resolveImportPath(const char *orig_path, const char *importer) {
+    const char *slash = importer && orig_path[0] != '/' ? strrchr(importer, '/') : NULL;
+    if (slash) {
+        char *dir = strndup(importer, (size_t)(slash - importer));
+        char *beside = dir ? clikeImportInDir(dir, orig_path) : NULL;
+        free(dir);
+        if (beside) return beside;
+    }
     FILE *f = fopen(orig_path, "rb");
     if (f) { fclose(f); return strdup(orig_path); }
     char *path = NULL;
@@ -1418,18 +1710,179 @@ char *clikeResolveImportPath(const char *orig_path) {
     return clikeImportInDir(PSCAL_CLIKE_LIB_DIR, orig_path);
 }
 
-void clikeResetSemanticsState(void) {
-    clearDefinedFunctionNames();
-    vtFree(&globalVars);
-    for (int i = 0; i < functionCount; ++i) {
-        if (functions[i].name) {
-            free(functions[i].name);
-            functions[i].name = NULL;
+static char *readWholeFile(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    char *text = NULL;
+    size_t used = 0, capacity = 0;
+    while (1) {
+        if (used + 4096 + 1 > capacity) {
+            capacity = capacity ? capacity * 2 : 16384;
+            char *grown = (char *)realloc(text, capacity);
+            if (!grown) break;
+            text = grown;
         }
-        functions[i].type = TYPE_UNKNOWN;
-        functions[i].has_definition = 0;
-        functions[i].defined_line = 0;
-        functions[i].defined_column = 0;
+        size_t got = fread(text + used, 1, 4096, f);
+        used += got;
+        if (got == 0) break;
     }
-    functionCount = 0;
+    fclose(f);
+    if (text) text[used] = '\0';
+    return text;
+}
+
+// Loads what `tree` imports, each file after the files it imports itself. A file that is already there,
+// or that is on its way to importing this one, is not loaded again.
+static void loadImports(ASTNodeClike *tree, const char *importer) {
+    for (int i = 0; i < tree->child_count; i++) {
+        ASTNodeClike *import = tree->children[i];
+        if (import->type != TCAST_IMPORT) continue;
+        const char *name = import->text ? import->text : "";
+        char *path = resolveImportPath(name, importer);
+        char *source = path ? readWholeFile(path) : NULL;
+        if (!source) {
+            fprintf(stderr, "Could not open import '%s'", name);
+            if (importer && currentFile) fprintf(stderr, " of %s", importer);
+            fputc('\n', stderr);
+            clike_error_count++;
+            free(path);
+            continue;
+        }
+        char *real = realpath(path, NULL);
+        if (!real) real = strdup(path);
+        bool seen = false;
+        for (int k = 0; k < importsSeen.count && !seen; k++) seen = strcmp(importsSeen.items[k], real) == 0;
+        if (seen) {
+            free(real);
+            free(source);
+            free(path);
+            continue;
+        }
+        PUSH(importsSeen, real);
+        int errors = clike_error_count;
+        char *text = clikePreprocess(source, path);
+        free(source);
+        ParserClike parser;
+        initParserClike(&parser, text ? text : "");
+        ASTNodeClike *module = parseProgramClike(&parser);
+        freeParserClike(&parser);
+        if (clike_error_count > errors) fprintf(stderr, "  in the import '%s'\n", path);
+        const char *outer_file = currentFile;
+        currentFile = path;
+        loadImports(module, path);
+        currentFile = outer_file;
+        PUSH(modules, (Module){path, text, module});
+    }
+}
+
+int clikeModuleCount(void) {
+    return modules.count;
+}
+
+const char *clikeModulePath(int index) {
+    return index >= 0 && index < modules.count ? modules.items[index].path : NULL;
+}
+
+ASTNodeClike *clikeModuleTree(int index) {
+    return index >= 0 && index < modules.count ? modules.items[index].tree : NULL;
+}
+
+// ---- The whole program ----
+
+// Runs `each` on the trees of the imports and then of the program.
+static void forEachTree(ASTNodeClike *program, void (*each)(ASTNodeClike *tree)) {
+    for (int i = 0; i < modules.count; i++) {
+        currentFile = modules.items[i].path;
+        each(modules.items[i].tree);
+    }
+    currentFile = NULL;
+    each(program);
+}
+
+static void checkStructs(ASTNodeClike *tree) {
+    for (int i = 0; i < tree->child_count; i++) {
+        if (tree->children[i]->type == TCAST_STRUCT_DECL) checkStruct(tree->children[i]->ctype.record, &tree->children[i]->token);
+    }
+}
+
+static void declareFunctions(ASTNodeClike *tree) {
+    for (int i = 0; i < tree->child_count; i++) {
+        if (tree->children[i]->type == TCAST_FUN_DECL) declareFunction(tree->children[i]);
+    }
+}
+
+// In the order they are written, so that `int a[N]` finds the N before it.
+static void checkGlobals(ASTNodeClike *tree) {
+    for (int i = 0; i < tree->child_count; i++) {
+        ASTNodeClike *decl = tree->children[i];
+        if (decl->type == TCAST_FUN_DECL) checkSignature(decl);
+        if (decl->type != TCAST_VAR_DECL) continue;
+        checkVariable(decl, false);
+        Function *function = findFunction(&decl->token);
+        if (function && sameName(&decl->token, function->decl->token.lexeme, function->decl->token.length)) {
+            problem("Scope", &decl->token, "'%.*s' is already a function", decl->token.length, decl->token.lexeme);
+        }
+    }
+}
+
+static void checkFunctions(ASTNodeClike *tree) {
+    for (int i = 0; i < tree->child_count; i++) {
+        if (tree->children[i]->type == TCAST_FUN_DECL) checkFunction(tree->children[i]);
+    }
+}
+
+static void clearTables(void) {
+    free(bindings.items);
+    free(functions.items);
+    free(spellings.items);
+    memset(&bindings, 0, sizeof(bindings));
+    memset(&functions, 0, sizeof(functions));
+    memset(&spellings, 0, sizeof(spellings));
+    scopeStart = loopDepth = breakDepth = hoistedCount = 0;
+    inSwitch = false;
+    currentFunction = NULL;
+    currentFile = NULL;
+}
+
+void analyzeSemanticsClike(ASTNodeClike *program, const char *current_path) {
+    if (!program) return;
+    clearTables();
+    if (current_path) {
+        char *real = realpath(current_path, NULL);
+        if (real) PUSH(importsSeen, real); // A file that imports the program is a circle too
+    }
+    loadImports(program, current_path);
+    if (clike_error_count > 0) return;
+
+    static const char *const kStreams[] = {"stdin", "stdout", "stderr"};
+    for (size_t i = 0; i < sizeof(kStreams) / sizeof(kStreams[0]); i++) {
+        PUSH(bindings, (Binding){NULL, kStreams[i], (int)strlen(kStreams[i])});
+    }
+    forEachTree(program, declareFunctions);
+    forEachTree(program, checkGlobals);
+    forEachTree(program, checkStructs);
+    forEachTree(program, checkFunctions);
+
+    for (int i = 0; i < functions.count; i++) {
+        const ASTNodeClike *decl = functions.items[i].decl;
+        const ClikeToken *name = &decl->token;
+        if (functions.items[i].called && !decl->right) {
+            problem("Type", name, "'%.*s' is called but has no body", name->length, name->lexeme);
+        }
+    }
+    clearTables();
+}
+
+void clikeResetSemanticsState(void) {
+    clearTables();
+    for (int i = 0; i < modules.count; i++) {
+        freeASTClike(modules.items[i].tree);
+        free(modules.items[i].source);
+        free(modules.items[i].path);
+    }
+    free(modules.items);
+    memset(&modules, 0, sizeof(modules));
+    for (int i = 0; i < importsSeen.count; i++) free(importsSeen.items[i]);
+    free(importsSeen.items);
+    memset(&importsSeen, 0, sizeof(importsSeen));
 }

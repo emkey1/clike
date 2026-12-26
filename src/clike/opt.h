@@ -3,9 +3,9 @@
 
 #include "clike/ast.h"
 
-// Perform simple AST optimizations such as constant folding and
-// dead-branch elimination. The function returns the potentially
-// replaced node for convenience.
-ASTNodeClike* optimizeClikeAST(ASTNodeClike* node);
+/* Works out arithmetic on real constants, and replaces an `if` whose condition is known by the branch
+ * it takes. (Whole-number constants need nothing here: translate.c asks clikeConstValue.) The tree has
+ * to be checked first. Returns the node that takes the place of `node`, NULL if nothing is left. */
+ASTNodeClike *optimizeClikeAST(ASTNodeClike *node);
 
 #endif

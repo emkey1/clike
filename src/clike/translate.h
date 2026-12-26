@@ -5,14 +5,20 @@
 #include "ast/ast.h"
 
 /*
- * Lower a CLike front-end AST (ASTNodeClike) into the shared PSCAL AST so it
- * can be fed to the common pipeline: annotateTypes() then
- * compileASTToBytecode(). This replaces the bespoke clikeCompile() codegen and
- * makes CLike a first-class shared-AST front end alongside Pascal and Rea.
- *
- * Returns a freshly allocated AST_PROGRAM root (caller owns it; free with
- * freeAST), or NULL on failure.
+ * Turns a checked CLike program (and the files it imports) into the shared PSCAL AST, for the common
+ * pipeline: annotateTypes(), then compileASTToBytecode(). The caller owns the AST_PROGRAM returned.
+ * NULL, with a message counted in clike_error_count, when the program needs something the VM has no
+ * way to do.
  */
 AST *translateClikeToShared(ASTNodeClike *program);
+
+/* Enters the program's structs in the VM's type table, which a program loaded from the bytecode cache
+ * needs as well. Call it after the check. */
+void clikeRegisterStructTypes(void);
+
+void clikeResetTranslateState(void);
+
+/* The program's function main, or NULL for a module. */
+const ASTNodeClike *clikeFindMain(ASTNodeClike *program);
 
 #endif /* CLIKE_TRANSLATE_H */

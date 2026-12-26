@@ -2,6 +2,7 @@
 #define CLIKE_LEXER_H
 
 #include <stdbool.h>
+#include "core/types.h"
 
 typedef enum {
     CLIKE_TOKEN_INT,
@@ -99,10 +100,12 @@ typedef struct {
     ClikeTokenType type;
     const char *lexeme;
     int length;
-    int line;
+    int line;            // Where the token starts
     int column;
-    long long int_val;
+    long long int_val;   // A whole number or a character; the bits of a TYPE_UINT64 one
     double float_val;
+    VarType number_type; // A number's type, from its size and its suffix
+    const char *error;   // CLIKE_TOKEN_UNKNOWN: what is wrong here
 } ClikeToken;
 
 typedef struct {
@@ -115,5 +118,10 @@ typedef struct {
 void clikeInitLexer(ClikeLexer *lexer, const char *source);
 ClikeToken clikeNextToken(ClikeLexer *lexer);
 const char* clikeTokenTypeToString(ClikeTokenType type);
+
+// Reads the escape sequence at `text`, which starts with its backslash: the bytes it stands for go
+// into `out` and their number is returned (0 for a backslash at the end of a line, which joins the
+// next line to it). `used` is how many characters of `text` the sequence takes.
+int clikeReadEscape(const char *text, int length, char out[4], int *used);
 
 #endif

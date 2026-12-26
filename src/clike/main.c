@@ -180,8 +180,7 @@ static bool exploreHasText(const ASTNodeClike *node) {
 
 static void exploreNode(const ASTNodeClike *node, const char *role) {
     if (!node) return;
-    const char *type = node->is_array ? "ARRAY"
-        : node->var_type == TYPE_UNKNOWN || node->var_type == TYPE_VOID ? NULL : varTypeToString(node->var_type);
+    const char *type = node->var_type == TYPE_UNKNOWN || node->var_type == TYPE_VOID ? NULL : varTypeToString(node->var_type);
     const char *text = exploreHasText(node) ? node->token.lexeme : NULL;
     size_t length = text ? (size_t)node->token.length : 0;
     char folded[64];
@@ -207,10 +206,34 @@ static void exploreTree(const char *stage, const ASTNodeClike *root) {
     pscalExploreTreeEnd();
 }
 
-static void freeImportPaths(char **paths, int count) {
-    if (!paths) return;
-    for (int i = 0; i < count; ++i) free(paths[i]);
-    free(paths);
+// What a compile holds.
+typedef struct {
+    char *source;
+    char *text;             // The source after #include and #ifdef; the tree points into it
+    ASTNodeClike *tree;
+    AST *shared;
+    const char **files;     // What it read besides the source: the bytecode cache's key covers them
+    int file_count;
+} ClikeProgram;
+
+static void releaseProgram(ClikeProgram *program) {
+    freeAST(program->shared);
+    freeASTClike(program->tree);
+    free(program->text);
+    free(program->source);
+    free(program->files);
+    clikeInvalidateGlobalState();
+}
+
+static void listFiles(ClikeProgram *program) {
+    int included = 0;
+    char **headers = clikeIncludedFiles(&included);
+    int modules = clikeModuleCount();
+    if (included + modules == 0) return;
+    program->files = (const char **)malloc(sizeof(char *) * (size_t)(included + modules));
+    if (!program->files) return;
+    for (int i = 0; i < included; i++) program->files[program->file_count++] = headers[i];
+    for (int i = 0; i < modules; i++) program->files[program->file_count++] = clikeModulePath(i);
 }
 
 int clike_main(int argc, char **argv) {
@@ -371,43 +394,56 @@ int clike_main(int argc, char **argv) {
     }
     src[len]='\0'; fclose(f);
 
-    const char *defines[1];
-    int define_count = 0;
-#ifdef SDL
-    defines[define_count++] = "SDL_ENABLED";
-#endif
-    char *pre_src = clikePreprocess(src, path, defines, define_count);
+    ClikeProgram program = {.source = src};
+    program.text = clikePreprocess(src, path);
+    if (!program.text) {
+        releaseProgram(&program);
+        CLIKE_RETURN(EXIT_FAILURE);
+    }
 
     if (explore_out) {
-        if (!pscalExploreOpen(explore_out, "clike", path, pre_src ? pre_src : src)) {
-            free(pre_src);
-            free(src);
+        if (!pscalExploreOpen(explore_out, "clike", path, program.text)) {
+            releaseProgram(&program);
             CLIKE_RETURN(EXIT_FAILURE);
         }
-        exploreTokens(pre_src ? pre_src : src);
+        exploreTokens(program.text);
     }
 
-    ParserClike parser; initParserClike(&parser, pre_src ? pre_src : src);
-    ASTNodeClike *prog = parseProgramClike(&parser);
+    ParserClike parser;
+    initParserClike(&parser, program.text);
+    program.tree = parseProgramClike(&parser);
     freeParserClike(&parser);
-    exploreTree("parsed", prog);
+    exploreTree("parsed", program.tree);
 
-    if (!verifyASTClikeLinks(prog, NULL)) {
-        fprintf(stderr, "AST verification failed after parsing.\n");
-        freeASTClike(prog);
-        clikeFreeStructs();
-        free(src);
-        CLIKE_RETURN(vmExitWithCleanup(EXIT_FAILURE));
-    }
+#define CLIKE_DONE(code)               \
+    do {                               \
+        int clike_code = (code);       \
+        releaseProgram(&program);      \
+        CLIKE_RETURN(clike_code);      \
+    } while (0)
+#define CLIKE_VERIFY(when)                                              \
+    do {                                                                \
+        if (!verifyASTClikeLinks(program.tree, NULL)) {                 \
+            fprintf(stderr, "AST verification failed after %s.\n", when); \
+            CLIKE_DONE(EXIT_FAILURE);                                   \
+        }                                                               \
+    } while (0)
+#define CLIKE_STOP_ON_ERRORS()                                          \
+    do {                                                                \
+        if (clike_error_count > 0) {                                    \
+            fprintf(stderr, "Compilation halted with %d error(s).\n", clike_error_count); \
+            CLIKE_DONE(clike_error_count > 255 ? 255 : clike_error_count); \
+        }                                                               \
+    } while (0)
+
+    CLIKE_VERIFY("parsing");
+    CLIKE_STOP_ON_ERRORS();
 
     if (dump_ast_json_flag) {
         fprintf(stderr, "--- Dumping AST to JSON (stdout) ---\n");
-        dumpASTClikeJSON(prog, stdout);
+        dumpASTClikeJSON(program.tree, stdout);
         fprintf(stderr, "\n--- AST JSON Dump Complete (stderr print)---\n");
-        freeASTClike(prog);
-        clikeFreeStructs();
-        free(src);
-        CLIKE_RETURN(EXIT_SUCCESS);
+        CLIKE_DONE(EXIT_SUCCESS);
     }
 
     if (clike_params_start < argc) {
@@ -417,121 +453,56 @@ int clike_main(int argc, char **argv) {
 
     initSymbolSystemClike();
     clikeRegisterBuiltins();
-    analyzeSemanticsClike(prog, path);
-    exploreTree("checked", prog);
-
-    if (!verifyASTClikeLinks(prog, NULL)) {
-        fprintf(stderr, "AST verification failed after semantic analysis.\n");
-        freeASTClike(prog);
-        clikeFreeStructs();
-        free(src);
-        clikeResetSymbolState();
-        CLIKE_RETURN(EXIT_FAILURE);
-    }
+    analyzeSemanticsClike(program.tree, path);
+    exploreTree("checked", program.tree);
+    CLIKE_VERIFY("semantic analysis");
 
     if (clike_warning_count > 0) {
         fprintf(stderr, "Compilation finished with %d warning(s).\n", clike_warning_count);
     }
-    if (clike_error_count > 0) {
-        fprintf(stderr, "Compilation halted with %d error(s).\n", clike_error_count);
-        freeASTClike(prog);
-        clikeFreeStructs();
-        free(src);
-        clikeResetSymbolState();
-        CLIKE_RETURN(clike_error_count > 255 ? 255 : clike_error_count);
+    CLIKE_STOP_ON_ERRORS();
+    // A module on its own can only be looked at
+    if (!dump_bytecode_only_flag && !pscalExploreActive() && !clikeFindMain(program.tree)) {
+        fprintf(stderr, "Type error: the program has no function main\n");
+        clike_error_count++;
+        CLIKE_STOP_ON_ERRORS();
     }
-    prog = optimizeClikeAST(prog);
-    exploreTree("optimized", prog);
+    program.tree = optimizeClikeAST(program.tree);
+    for (int i = 0; i < clikeModuleCount(); i++) optimizeClikeAST(clikeModuleTree(i));
+    exploreTree("optimized", program.tree);
+    CLIKE_VERIFY("optimization");
 
-    if (!verifyASTClikeLinks(prog, NULL)) {
-        fprintf(stderr, "AST verification failed after optimization.\n");
-        freeASTClike(prog);
-        clikeFreeStructs();
-        free(src);
-        clikeResetSymbolState();
-        CLIKE_RETURN(EXIT_FAILURE);
-    }
-
-    // Kept for the save below: compiling can add to clike_imports, and the entry has to
-    // name the same files this load compares.
-    char **dep_paths = NULL;
-    int dep_count = 0;
-    if (clike_import_count > 0) {
-        dep_paths = (char**)malloc(sizeof(char*) * clike_import_count);
-        if (dep_paths) {
-            dep_count = clike_import_count;
-            for (int i = 0; i < dep_count; ++i) {
-                dep_paths[i] = clikeResolveImportPath(clike_imports[i]);
-                if (!dep_paths[i]) dep_paths[i] = strdup(clike_imports[i]);
-            }
-        }
-    }
+    // A cached program needs its struct types as well.
+    clikeRegisterStructTypes();
+    listFiles(&program);
     BytecodeChunk chunk;
     initBytecodeChunk(&chunk);
     bool used_cache = false;
-    const char* cache_miss_reason = NULL;  // else pscalCacheLastLoadError()
     // A cached chunk comes back already linked; an emitted file must be pre-link.
     bool skip_cache_load = no_cache_flag || emit_bytecode_path || bundle_out;
     if (!skip_cache_load) {
-        used_cache = loadBytecodeFromCache(path, kClikeCompilerId, argv[0], (const char**)dep_paths, dep_count, &chunk);
-    }
-    if (used_cache) {
-#if defined(__APPLE__)
-#define PSCAL_STAT_SEC(st) ((st).st_mtimespec.tv_sec)
-#else
-#define PSCAL_STAT_SEC(st) ((st).st_mtim.tv_sec)
-#endif
-        char* cache_path = buildCachePath(path, kClikeCompilerId);
-        struct stat cache_stat;
-        if (!cache_path || stat(cache_path, &cache_stat) != 0) {
-            if (cache_path) free(cache_path);
-            freeBytecodeChunk(&chunk);
-            initBytecodeChunk(&chunk);
-            used_cache = false;
-            cache_miss_reason = "the cache entry disappeared after loading";
-        } else {
-            for (int i = 0; i < clike_import_count && used_cache; ++i) {
-                struct stat dep_stat;
-                if (stat(clike_imports[i], &dep_stat) != 0 ||
-                    PSCAL_STAT_SEC(cache_stat) <= PSCAL_STAT_SEC(dep_stat)) {
-                    freeBytecodeChunk(&chunk);
-                    initBytecodeChunk(&chunk);
-                    used_cache = false;
-                    cache_miss_reason = "an imported file is newer than the cache entry";
-                    break;
-                }
-            }
-            free(cache_path);
-        }
-#undef PSCAL_STAT_SEC
+        used_cache = loadBytecodeFromCache(path, kClikeCompilerId, argv[0], program.files, program.file_count, &chunk);
     }
     if (verbose_flag && !skip_cache_load && !used_cache) {
-        fprintf(stderr, "Cache miss: %s\n", cache_miss_reason ? cache_miss_reason : pscalCacheLastLoadError());
+        fprintf(stderr, "Cache miss: %s\n", pscalCacheLastLoadError());
     }
-    AST *shared_ast = NULL;
     if (!used_cache) {
-        /* Lower the CLike AST into the shared AST and drive the common
-         * bytecode compiler, mirroring the Rea front end. */
-        shared_ast = translateClikeToShared(prog);
-        annotateTypes(shared_ast, NULL, shared_ast);
-        pscalExploreTree("shared", shared_ast);
-        if (!compileASTToBytecode(shared_ast, &chunk)) {
+        program.shared = translateClikeToShared(program.tree);
+        if (!program.shared) {
+            freeBytecodeChunk(&chunk);
+            CLIKE_STOP_ON_ERRORS();
+            CLIKE_DONE(EXIT_FAILURE);
+        }
+        annotateTypes(program.shared, NULL, program.shared);
+        pscalExploreTree("shared", program.shared);
+        if (!compileASTToBytecode(program.shared, &chunk)) {
             fprintf(stderr, "Compilation failed with errors. Program not executed.\n");
             freeBytecodeChunk(&chunk);
-            freeAST(shared_ast);
-            freeASTClike(prog);
-            clikeFreeStructs();
-            free(src);
-            if (pre_src) free(pre_src);
-            clikeResetSymbolState();
-            freeImportPaths(dep_paths, dep_count);
-            CLIKE_RETURN(EXIT_FAILURE);
+            CLIKE_DONE(EXIT_FAILURE);
         }
         if (!no_cache_flag) {
-            saveBytecodeToCacheWithDependencies(path, kClikeCompilerId, (const char**)dep_paths, dep_count, &chunk);
+            saveBytecodeToCacheWithDependencies(path, kClikeCompilerId, program.files, program.file_count, &chunk);
         }
-        freeImportPaths(dep_paths, dep_count);
-        dep_paths = NULL;
         // Written pre-link, like the cache: loadBytecodeFromFile() links once itself.
         if (emit_bytecode_path || bundle_out) {
             bool saved = true;
@@ -558,13 +529,7 @@ int clike_main(int argc, char **argv) {
             }
             free(bundle_default_out);
             freeBytecodeChunk(&chunk);
-            freeAST(shared_ast);
-            freeASTClike(prog);
-            clikeFreeStructs();
-            free(src);
-            if (pre_src) free(pre_src);
-            clikeResetSymbolState();
-            CLIKE_RETURN(saved ? EXIT_SUCCESS : EXIT_FAILURE);
+            CLIKE_DONE(saved ? EXIT_SUCCESS : EXIT_FAILURE);
         }
         // VM 2.0 Phase 2b (plan §5.7): link AFTER saving to cache, never
         // before -- see compiler.c's compileASTToBytecode() comment. Must
@@ -573,7 +538,8 @@ int clike_main(int argc, char **argv) {
             char link_err[256];
             if (!pscalLinkGlobalSlots(&chunk, link_err, sizeof(link_err))) {
                 fprintf(stderr, "Compiler error: failed to link global slots: %s\n", link_err);
-                CLIKE_RETURN(EXIT_FAILURE);
+                freeBytecodeChunk(&chunk);
+                CLIKE_DONE(EXIT_FAILURE);
             }
         }
         if (verbose_flag) {
@@ -589,7 +555,6 @@ int clike_main(int argc, char **argv) {
             }
         }
     } else {
-        freeImportPaths(dep_paths, dep_count);
         if (verbose_flag) {
             fprintf(stderr, "Loaded cached bytecode. Bytecode size: %d bytes, Constants: %d\n",
                     chunk.count, chunk.constants_count);
@@ -610,13 +575,7 @@ int clike_main(int argc, char **argv) {
     if (dump_bytecode_only_flag) {
         // Cleanup and exit without executing
         freeBytecodeChunk(&chunk);
-        freeAST(shared_ast);
-        freeASTClike(prog);
-        clikeFreeStructs();
-        free(src);
-        if (pre_src) free(pre_src);
-        clikeResetSymbolState();
-        CLIKE_RETURN(EXIT_SUCCESS);
+        CLIKE_DONE(EXIT_SUCCESS);
     }
 
     clikeInstallSigint();
@@ -624,7 +583,7 @@ int clike_main(int argc, char **argv) {
     // Inline trace toggle via comment: /* trace on */ or // trace on
     if (vm_trace_head > 0) {
         vm.trace_head_instructions = vm_trace_head;
-    } else if ((pre_src && strstr(pre_src, "trace on")) || (src && strstr(src, "trace on"))) {
+    } else if (strstr(program.text, "trace on") || strstr(program.source, "trace on")) {
         vm.trace_head_instructions = 16;
     }
     bool step_ready = pscalStepAttach(&vm);
@@ -638,14 +597,12 @@ int clike_main(int argc, char **argv) {
     bool interrupted = vmRunWasInterrupted(&vm);   // Ctrl-C, not an error; on a host the run halts OK
     freeVM(&vm);
     freeBytecodeChunk(&chunk);
-    freeAST(shared_ast);
-    freeASTClike(prog);
-    clikeFreeStructs();
-    free(src);
-    if (pre_src) free(pre_src);
-    clikeResetSymbolState();
+    releaseProgram(&program);
     CLIKE_RETURN(interrupted ? 128 + SIGINT : (result == INTERPRET_OK ? EXIT_SUCCESS : EXIT_FAILURE));
 }
+#undef CLIKE_STOP_ON_ERRORS
+#undef CLIKE_VERIFY
+#undef CLIKE_DONE
 #undef CLIKE_RETURN
 
 #ifndef PSCAL_NO_CLI_ENTRYPOINTS

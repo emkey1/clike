@@ -1,0 +1,3781 @@
+Small C programs and what they write, checked against a C compiler: see tools/c_programs.py.
+
+## andand ints
+int main() {
+  int a = 2, b = 1;
+  printf("%d %d %d\n", a && b, a || b, (a && b) + 1);
+  if (a && b) printf("y");
+  if (a & b) printf("n");
+  printf("\n");
+  return 0;
+}
+===
+1 1 2
+y
+
+## andand long
+int main() {
+  long a = 2, b = 1;
+  printf("%d\n", a && b);
+  return 0;
+}
+===
+1
+
+## field div
+struct P {
+  int x;
+};
+int main() {
+  struct P p;
+  p.x = 7;
+  printf("%d\n", p.x / 2);
+  struct P* q;
+  q = &p;
+  printf("%d\n", q->x / 2);
+  return 0;
+}
+===
+3
+3
+
+## deref div
+int main() {
+  int x = 7;
+  int* p = &x;
+  printf("%d\n", *p / 2);
+  int y = *p / 2;
+  printf("%d\n", y);
+  return 0;
+}
+===
+3
+3
+
+## field shr
+struct P {
+  int x;
+};
+int main() {
+  struct P p;
+  p.x = -7;
+  printf("%d %d %d\n", p.x >> 1, p.x & 3, p.x % 4);
+  return 0;
+}
+===
+-4 1 -3
+
+## arr div
+int main() {
+  int a[2];
+  a[0] = 7;
+  printf("%d\n", a[0] / 2);
+  return 0;
+}
+===
+3
+
+## func div
+int f() { return 7; }
+int main() {
+  printf("%d\n", f() / 2);
+  return 0;
+}
+===
+3
+
+## a[i++] += 
+int main() {
+  int a[3];
+  int i = 0;
+  a[0] = 1;
+  a[1] = 5;
+  a[i++] += 10;
+  printf("%d %d %d\n", a[0], a[1], i);
+  return 0;
+}
+===
+11 5 1
+
+## a[f()]++
+int n = 0;
+int f() {
+  n++;
+  return 0;
+}
+int main() {
+  int a[3];
+  a[0] = 1;
+  a[f()]++;
+  printf("%d %d\n", a[0], n);
+  a[f()] += 2;
+  printf("%d %d\n", a[0], n);
+  return 0;
+}
+===
+2 1
+4 2
+
+## byte wrap
+int main() {
+  byte b = 255;
+  b++;
+  printf("%d\n", b);
+  b--;
+  printf("%d\n", b);
+  b += 3;
+  printf("%d\n", b);
+  return 0;
+}
+===
+0
+255
+2
+
+## byte assign wrap
+int main() {
+  byte b;
+  b = 300;
+  printf("%d\n", b);
+  int x = 513;
+  b = x;
+  printf("%d\n", b);
+  return 0;
+}
+===
+44
+1
+
+## uint32 wrap
+int main() {
+  uint32 u = 0;
+  u = u - 1;
+  printf("%lld\n", (long)u);
+  return 0;
+}
+===
+4294967295
+
+## long to int
+int main() {
+  long l = 4294967297;
+  int i = l;
+  printf("%d\n", i);
+  return 0;
+}
+===
+1
+
+## int mul overflow into long
+int main() {
+  int a = 100000;
+  long b = (long)a * a;
+  printf("%ld\n", b);
+  return 0;
+}
+===
+10000000000
+
+## float trunc
+int main() {
+  float f = 0.1;
+  double d = f;
+  printf("%.12f\n", d);
+  return 0;
+}
+===
+0.100000001490
+
+## float arith
+int main() {
+  float f = 0.1;
+  f = f * 3;
+  printf("%.10f\n", f);
+  return 0;
+}
+===
+0.3000000119
+
+## not on int
+int main() {
+  int a = 5;
+  printf("%d %d\n", !a, !!a);
+  return 0;
+}
+===
+0 1
+
+## neg shift
+int main() {
+  int a = -8;
+  printf("%d %d\n", a >> 1, a << 1);
+  return 0;
+}
+===
+-4 -16
+
+## cond value
+int main() {
+  int a = 3;
+  int b = (a > 2) + (a > 1);
+  printf("%d\n", b);
+  int c = a == 3;
+  printf("%d\n", c);
+  return 0;
+}
+===
+2
+1
+
+## char compare
+int main() {
+  char c = 'x';
+  if (c >= 'a' && c <= 'z') printf("low\n");
+  printf("%d\n", c - 'a');
+  return 0;
+}
+===
+low
+23
+
+## char incr
+int main() {
+  char c;
+  for (c = 'a'; c <= 'e'; c++) printf("%c", c);
+  printf("\n");
+  return 0;
+}
+===
+abcde
+
+## char post
+int main() {
+  char c = 'a';
+  char d = c++;
+  printf("%c%c\n", c, d);
+  return 0;
+}
+===
+ba
+
+## double post
+int main() {
+  double d = 0.1;
+  double e = d++;
+  printf("%.17g %.17g\n", d, e);
+  return 0;
+}
+===
+1.1000000000000001 0.10000000000000001
+
+## null cmp
+struct N {
+  int v;
+  struct N* next;
+};
+int main() {
+  struct N* h = NULL;
+  if (!h) printf("null\n");
+  if (h == NULL) printf("null2\n");
+  return 0;
+}
+===
+null
+null2
+
+## while ptr
+struct N {
+  int v;
+  struct N* next;
+};
+int main() {
+  struct N a;
+  struct N b;
+  a.v = 1;
+  b.v = 2;
+  a.next = &b;
+  b.next = NULL;
+  struct N* h = &a;
+  while (h) {
+    printf("%d", h->v);
+    h = h->next;
+  }
+  printf("\n");
+  return 0;
+}
+===
+12
+
+## struct copy
+struct P {
+  int x;
+  int y;
+};
+int main() {
+  struct P a;
+  struct P b;
+  a.x = 1;
+  a.y = 2;
+  b = a;
+  b.x = 9;
+  printf("%d %d %d\n", a.x, b.x, b.y);
+  return 0;
+}
+===
+1 9 2
+
+## struct init copy
+struct P {
+  int x;
+  int y;
+};
+int main() {
+  struct P a;
+  a.x = 1;
+  a.y = 2;
+  struct P b = a;
+  b.x = 9;
+  printf("%d %d %d\n", a.x, b.x, b.y);
+  return 0;
+}
+===
+1 9 2
+
+## struct param
+struct P {
+  int x;
+};
+void f(struct P p) { p.x = 5; }
+int main() {
+  struct P a;
+  a.x = 1;
+  f(a);
+  printf("%d\n", a.x);
+  return 0;
+}
+===
+1
+
+## ptr to elem
+int main() {
+  int a[3];
+  a[1] = 4;
+  int* p = &a[1];
+  *p = 6;
+  printf("%d\n", a[1]);
+  return 0;
+}
+===
+6
+
+## arr param
+void f(int a[]) { a[0] = 9; }
+int main() {
+  int a[2];
+  a[0] = 1;
+  f(a);
+  printf("%d\n", a[0]);
+  return 0;
+}
+===
+9
+
+## ptr param arr
+int sum(int* a, int n) {
+  int s = 0;
+  int i;
+  for (i = 0; i < n; i++) s += a[i];
+  return s;
+}
+int main() {
+  int a[3];
+  a[0] = 1;
+  a[1] = 2;
+  a[2] = 3;
+  printf("%d\n", sum(a, 3));
+  return 0;
+}
+===
+6
+
+## char* index
+int main() {
+  char* s = "hello";
+  printf("%c%c %d\n", s[0], s[4], (int)strlen(s));
+  return 0;
+}
+===
+ho 5
+
+## char* deref
+int main() {
+  char* s = "hello";
+  printf("%c\n", *s);
+  return 0;
+}
+===
+h
+
+## char arr index
+int main() {
+  char b[6];
+  b[0] = 104;
+  b[1] = 105;
+  b[2] = 0;
+  printf("%s\n", b);
+  return 0;
+}
+===
+hi
+
+## shadow for
+int main() {
+  int i = 7;
+  for (int i = 0; i < 2; i++) printf("%d", i);
+  printf(" %d\n", i);
+  return 0;
+}
+===
+01 7
+
+## shadow in body
+int main() {
+  for (int i = 0; i < 2; i++) {
+    int i = 5;
+    printf("%d", i);
+  }
+  printf("\n");
+  return 0;
+}
+===
+55
+
+## redecl in loop
+int main() {
+  int k;
+  for (k = 0; k < 3; k++) {
+    int t = 0;
+    t += k;
+    printf("%d", t);
+  }
+  printf("\n");
+  return 0;
+}
+===
+012
+
+## uninit in loop
+int main() {
+  int k;
+  for (k = 0; k < 3; k++) {
+    int a[2];
+    a[0] = k;
+    printf("%d", a[0]);
+  }
+  printf("\n");
+  return 0;
+}
+===
+012
+
+## global shadow
+int x = 1;
+int f() {
+  int x = 5;
+  return x;
+}
+int main() {
+  printf("%d %d\n", f(), x);
+  return 0;
+}
+===
+5 1
+
+## nested ternary
+int main() {
+  int a = 5;
+  printf("%s\n", a < 3 ? "s" : a < 6 ? "m" : "l");
+  return 0;
+}
+===
+m
+
+## ternary char
+int main() {
+  int a = 5;
+  char c = a > 3 ? 'y' : 'n';
+  printf("%c\n", c);
+  return 0;
+}
+===
+y
+
+## octal
+int main() {
+  int m = 0644;
+  printf("%d %o\n", m, 420);
+  return 0;
+}
+===
+420 644
+
+## printf neg pad
+int main() {
+  printf("[%6d][%-6d][%06d][%+d][% d]\n", -42, -42, -42, 42, 42);
+  return 0;
+}
+===
+[   -42][-42   ][-00042][+42][ 42]
+
+## printf star
+int main() {
+  printf("[%*d][%-*d]\n", 5, 42, 5, 42);
+  return 0;
+}
+===
+[   42][42   ]
+
+## printf prec
+int main() {
+  printf("[%.3f][%8.2f][%-8.2f][%.0f][%.3s][%5.3d]\n", 3.14159, 3.14159, 3.14159, 2.5, "abcdef", 7);
+  return 0;
+}
+===
+[3.142][    3.14][3.14    ][2][abc][  007]
+
+## printf eg
+int main() {
+  printf("[%e][%.2e][%g][%G][%g]\n", 1234.5, 1234.5, 0.00001, 1e10, 100000.0);
+  return 0;
+}
+===
+[1.234500e+03][1.23e+03][1e-05][1E+10][100000]
+
+## printf x neg
+int main() {
+  printf("%x %X %o %u\n", -1, 255, 8, -1);
+  return 0;
+}
+===
+ffffffff FF 10 4294967295
+
+## printf hash
+int main() {
+  printf("%#x %#o\n", 255, 8);
+  return 0;
+}
+===
+0xff 010
+
+## printf lx
+int main() {
+  long v = 4294967296;
+  printf("%lx %llx\n", v, v);
+  return 0;
+}
+===
+100000000 100000000
+
+## printf c num
+int main() {
+  printf("%c%c%c|%3c|%-3c|\n", 72, 105, 33, 65, 66);
+  return 0;
+}
+===
+Hi!|  A|B  |
+
+## printf ret
+int main() {
+  int n = printf("abc\n");
+  printf("%d\n", n);
+  return 0;
+}
+===
+abc
+4
+
+## prec shift add
+int main() {
+  printf("%d %d\n", 1 << 2 + 1, 10 - 2 - 3);
+  return 0;
+}
+===
+8 5
+
+## prec bit cmp
+int main() {
+  int a = 6;
+  printf("%d %d\n", a & 3 == 3, (a & 3) == 2);
+  return 0;
+}
+===
+0 1
+
+## mod in for
+int main() {
+  int i, n = 0;
+  for (i = 1; i <= 100; i++)
+    if (i % 3 == 0 || i % 5 == 0) n += i;
+  printf("%d\n", n);
+  return 0;
+}
+===
+2418
+
+## do continue
+int main() {
+  int i = 0, s = 0;
+  do {
+    i++;
+    if (i % 2) continue;
+    s += i;
+  } while (i < 10);
+  printf("%d\n", s);
+  return 0;
+}
+===
+30
+
+## nested break
+int main() {
+  int i, j;
+  for (i = 0; i < 3; i++) {
+    for (j = 0; j < 5; j++) {
+      if (j == i) break;
+      printf("%d%d ", i, j);
+    }
+  }
+  printf("\n");
+  return 0;
+}
+===
+10 20 21 
+
+## for no cond
+int main() {
+  int i = 0;
+  for (;; i++) {
+    if (i == 3) break;
+  }
+  printf("%d\n", i);
+  return 0;
+}
+===
+3
+
+## for empty body
+int main() {
+  int i;
+  for (i = 0; i < 5; i++);
+  printf("%d\n", i);
+  return 0;
+}
+===
+5
+
+## if empty
+int main() {
+  int i = 1;
+  if (i)
+    ;
+  else printf("x");
+  printf("ok\n");
+  return 0;
+}
+===
+ok
+
+## dangling else
+int main() {
+  int a = 1, b = 0;
+  if (a)
+    if (b) printf("x");
+    else printf("e");
+  printf("\n");
+  return 0;
+}
+===
+e
+
+## assign chain
+int main() {
+  int a, b, c;
+  a = b = c = 4;
+  printf("%d%d%d\n", a, b, c);
+  return 0;
+}
+===
+444
+
+## compound chain
+int main() {
+  int a = 1, b = 2;
+  a += b += 3;
+  printf("%d %d\n", a, b);
+  return 0;
+}
+===
+6 5
+
+## global arr 2d
+int g[2][3];
+int main() {
+  int i, j;
+  for (i = 0; i < 2; i++)
+    for (j = 0; j < 3; j++) g[i][j] = i * 3 + j;
+  printf("%d %d\n", g[1][2], g[0][1]);
+  return 0;
+}
+===
+5 1
+
+## recursion
+int f(int n) { return n < 2 ? n : f(n - 1) + f(n - 2); }
+int main() {
+  printf("%d\n", f(15));
+  return 0;
+}
+===
+610
+
+## void return
+void f(int x) {
+  if (x) return;
+  printf("no");
+}
+int main() {
+  f(1);
+  f(0);
+  printf("\n");
+  return 0;
+}
+===
+no
+
+## main falls off
+int main() { printf("x\n"); }
+===
+x
+
+## return expr
+int main() {
+  int x = 3;
+  return x * 2;
+}
+=== exit 6
+
+## return neg
+int main() { return -1; }
+=== exit 255
+
+## return 256
+int main() { return 256; }
+===
+
+## return in loop
+int f() {
+  int i;
+  for (i = 0; i < 9; i++)
+    if (i == 4) return i;
+  return -1;
+}
+int main() {
+  printf("%d\n", f());
+  return 0;
+}
+===
+4
+
+## big lit
+int main() {
+  long x = 9223372036854775807;
+  printf("%ld\n", x);
+  x = 9007199254740993 + 0;
+  printf("%ld\n", x);
+  return 0;
+}
+===
+9223372036854775807
+9007199254740993
+
+## fold int
+int main() {
+  int x = 7 / 2 * 2;
+  double d = 7 / 2;
+  double e = 7 / 2.0;
+  printf("%d %.2f %.2f\n", x, d, e);
+  return 0;
+}
+===
+6 3.00 3.50
+
+## fold mixed
+int main() {
+  double d = 1 + 0.5;
+  printf("%.2f\n", d);
+  return 0;
+}
+===
+1.50
+
+## int to double param
+double h(double x) { return x / 2; }
+int main() {
+  printf("%.2f\n", h(5));
+  return 0;
+}
+===
+2.50
+
+## double to int param
+int h(int x) { return x / 2; }
+int main() {
+  double d = 5.9;
+  printf("%d\n", h((int)d));
+  return 0;
+}
+===
+2
+
+## cast neg
+int main() {
+  double d = -2.7;
+  printf("%d\n", (int)d);
+  return 0;
+}
+===
+-2
+
+## cast byte
+int main() {
+  int a = 300;
+  byte b = (byte)a;
+  printf("%d\n", b);
+  return 0;
+}
+===
+44
+
+## cast char
+int main() {
+  int a = 65;
+  printf("%c\n", (char)a);
+  return 0;
+}
+===
+A
+
+## cast in expr
+int main() {
+  int a = 7, b = 2;
+  printf("%.2f\n", (double)a / b);
+  return 0;
+}
+===
+3.50
+
+## cast paren
+int main() {
+  double d = 2.9;
+  int i = (int)(d + 0.2) * 2;
+  printf("%d\n", i);
+  return 0;
+}
+===
+6
+
+## unary plus
+int main() {
+  int a = +5;
+  printf("%d\n", +a);
+  return 0;
+}
+===
+5
+
+## neg lit cmp
+int main() {
+  int a = -5;
+  if (a < -4 && a > -6) printf("ok\n");
+  return 0;
+}
+===
+ok
+
+## str cmp
+int main() {
+  printf("%d %d\n", strcmp("b", "a") > 0, strcmp("a", "a"));
+  return 0;
+}
+===
+1 0
+
+## fn args order
+int n = 0;
+int nx() { return ++n; }
+int f(int a, int b) { return a * 10 + b; }
+int main() {
+  int a = nx();
+  int b = nx();
+  printf("%d\n", f(a, b));
+  return 0;
+}
+===
+12
+
+## lots of args
+int f(int a, int b, int c, int d, int e, int g, int h, int i, int j) {
+  return a + b + c + d + e + g + h + i + j;
+}
+int main() {
+  printf("%d\n", f(1, 2, 3, 4, 5, 6, 7, 8, 9));
+  return 0;
+}
+===
+45
+
+## const expr dim
+const int N = 4;
+int main() {
+  int a[N + 1];
+  a[4] = 3;
+  printf("%d %d\n", a[4], (int)(sizeof(a) / sizeof(int)));
+  return 0;
+}
+===
+3 5
+
+## xor swap
+int main() {
+  int a = 3, b = 5;
+  a ^= b;
+  b ^= a;
+  a ^= b;
+  printf("%d %d\n", a, b);
+  return 0;
+}
+===
+5 3
+
+## while assign
+int f(int x) { return x - 1; }
+int main() {
+  int n = 4, c = 0;
+  while ((n = f(n))) c++;
+  printf("%d\n", c);
+  return 0;
+}
+===
+3
+
+## inc in cond
+int main() {
+  int i = 0;
+  if (i++ == 0) printf("z");
+  if (++i == 2) printf("t");
+  printf("%d\n", i);
+  return 0;
+}
+===
+zt2
+
+## inc field ptr
+struct P {
+  int x;
+};
+int main() {
+  struct P p;
+  p.x = 1;
+  struct P* q = &p;
+  q->x++;
+  ++q->x;
+  q->x += 5;
+  printf("%d %d\n", q->x++, p.x > 0);
+  printf("%d\n", p.x);
+  return 0;
+}
+===
+8 1
+9
+
+## inc deref
+int main() {
+  int x = 1;
+  int* p = &x;
+  (*p)++;
+  ++*p;
+  *p += 4;
+  printf("%d\n", x);
+  return 0;
+}
+===
+7
+
+## inc arr2
+int main() {
+  int a[2][2];
+  a[1][1] = 5;
+  a[1][1]++;
+  printf("%d %d\n", a[1][1]++, 0);
+  printf("%d\n", a[1][1]);
+  return 0;
+}
+===
+6 0
+7
+
+## inc global
+int g = 1;
+int main() {
+  int a = g++;
+  g++;
+  printf("%d %d\n", a, g);
+  return 0;
+}
+===
+1 3
+
+## long inc
+int main() {
+  long l = 5000000000;
+  long m = l++;
+  printf("%ld %ld\n", l, m);
+  return 0;
+}
+===
+5000000001 5000000000
+
+## printf char ptr format
+int main() {
+  char* f = "%d-%s\n";
+  printf(f, 5, "x");
+  return 0;
+}
+===
+5-x
+
+## bool as int
+int main() {
+  int a = 3;
+  int b = a == 3;
+  printf("%d %d %d %ld\n", b, a > 1, !a, (long)(a < 2));
+  return 0;
+}
+===
+1 1 0 0
+
+## bool to field
+struct S {
+  int f;
+  long l;
+  char c;
+  double d;
+  float e;
+};
+int main() {
+  struct S s;
+  int a = 2;
+  s.f = a == 2;
+  s.l = a > 1;
+  s.c = a == 2;
+  s.d = a == 2;
+  s.e = a != 2;
+  printf("%d %ld %d %.1f %.1f\n", s.f, s.l, s.c, s.d, s.e);
+  return 0;
+}
+===
+1 1 1 1.0 0.0
+
+## cells cut
+struct S {
+  byte b;
+  char c;
+  uint32 u;
+  uint16 w;
+  int i;
+};
+int main() {
+  struct S s;
+  int x = 1000;
+  s.b = x;
+  s.c = 65 + 256;
+  s.u = -1;
+  s.w = 70000;
+  s.i = 5000000000;
+  printf("%d %c %u %d %d\n", s.b, s.c, s.u, s.w, s.i);
+  byte a[2];
+  a[0] = x;
+  a[1] = -1;
+  printf("%d %d\n", a[0], a[1]);
+  uint32 v[2];
+  v[0] = -2;
+  printf("%u\n", v[0]);
+  return 0;
+}
+===
+232 A 4294967295 4464 705032704
+232 255
+4294967294
+
+## uint64 shifts
+int main() {
+  uint64 u = 1;
+  u = u << 63;
+  printf("%lu %lu\n", u, (u >> 62));
+  uint32 w = 1;
+  w = w << 31;
+  printf("%u %u %u\n", w, w >> 31, w << 1);
+  return 0;
+}
+===
+9223372036854775808 2
+2147483648 1 0
+
+## if real
+int main() {
+  if (0.5) printf("y\n");
+  if (0.0) printf("n\n");
+  double d = 0.25;
+  if (d) printf("y2\n");
+  if (!d) printf("n2\n");
+  while (d) {
+    d = 0;
+    printf("w\n");
+  }
+  printf("%d\n", 0.5 && 1);
+  return 0;
+}
+===
+y
+y2
+w
+1
+
+## call field
+struct P {
+  int x;
+  int y;
+};
+struct P mk(int a) {
+  struct P p;
+  p.x = a;
+  p.y = a * 2;
+  return p;
+}
+int main() {
+  printf("%d %d\n", mk(3).x, mk(4).y);
+  int z = mk(5).x + mk(6).y;
+  printf("%d\n", z);
+  return 0;
+}
+===
+3 8
+17
+
+## ptr to matrix
+int f(int m[2][3]) { return m[1][2]; }
+int g(int m[][3]) { return m[1][1]; }
+int main() {
+  int m[2][3];
+  int i, j;
+  for (i = 0; i < 2; i++)
+    for (j = 0; j < 3; j++) m[i][j] = i * 10 + j;
+  printf("%d %d\n", f(m), g(m));
+  return 0;
+}
+===
+12 11
+
+## ptr arrow offset
+struct P {
+  int x;
+  int y;
+};
+int main() {
+  struct P a[3];
+  int i;
+  for (i = 0; i < 3; i++) {
+    a[i].x = i;
+    a[i].y = i * i;
+  }
+  struct P* p = a;
+  printf("%d %d\n", (p + 1)->x, (p + 2)->y);
+  p++;
+  printf("%d %d %d\n", p->x, p[1].x, (*p).y);
+  return 0;
+}
+===
+1 4
+1 2 1
+
+## while star s
+int len(char* s) {
+  int n = 0;
+  while (*s++) n++;
+  return n;
+}
+int main() {
+  printf("%d %d\n", len("hello"), len(""));
+  return 0;
+}
+===
+5 0
+
+## strcpy loop
+void cp(char* d, char* s) { while ((*d++ = *s++)); }
+int main() {
+  char b[10];
+  cp(b, "copy");
+  printf("%s\n", b);
+  return 0;
+}
+===
+copy
+
+## char index
+int main() {
+  int n[256];
+  int i;
+  for (i = 0; i < 256; i++) n[i] = 0;
+  char* s = "banana";
+  while (*s) {
+    n[*s]++;
+    s++;
+  }
+  printf("%d %d %d\n", n['a'], n['b'], n['n']);
+  char c = 'a';
+  printf("%d\n", n[c]);
+  return 0;
+}
+===
+3 1 2
+3
+
+## float results
+float half(float x) { return x / 2; }
+float third(float x) { return x / 3; }
+int main() {
+  float f = third(1.0);
+  printf("%.10f %.10f\n", half(0.3), f);
+  double d = third(1);
+  printf("%.12f\n", d);
+  printf("%.12f\n", 1.0f / 3);
+  return 0;
+}
+===
+0.1500000060 0.3333333433
+0.333333343267
+0.333333343267
+
+## do while real
+int main() {
+  double d = 3;
+  int n = 0;
+  do {
+    d = d - 1;
+    n++;
+    if (n == 2) continue;
+  } while (d);
+  printf("%d\n", n);
+  return 0;
+}
+===
+3
+
+## struct in struct
+struct A {
+  int x;
+  int v[3];
+};
+struct B {
+  struct A a;
+  struct A l[2];
+  char n[8];
+};
+int main() {
+  struct B b;
+  b.a.x = 1;
+  b.a.v[2] = 5;
+  b.l[1].x = 7;
+  b.l[1].v[0] = 9;
+  b.n[0] = 'h';
+  b.n[1] = 'i';
+  b.n[2] = 0;
+  struct B c = b;
+  c.a.x = 2;
+  c.l[1].v[0]++;
+  printf("%d %d %d %d %d %d %s\n", b.a.x, b.a.v[2], b.l[1].x, b.l[1].v[0], c.a.x, c.l[1].v[0], c.n);
+  struct B* p = &b;
+  p->l[1].v[0] += 3;
+  printf("%d %d\n", b.l[1].v[0], p->a.v[2]);
+  return 0;
+}
+===
+1 5 7 9 2 10 hi
+12 5
+
+## struct S S
+struct S {
+  int a;
+};
+int main() {
+  struct S S;
+  S.a = 4;
+  printf("%d\n", S.a);
+  return 0;
+}
+===
+4
+
+## self init
+int main() {
+  int x = 5;
+  {
+    int y = x;
+    int x = y + 1;
+    printf("%d\n", x);
+  }
+  printf("%d\n", x);
+  return 0;
+}
+===
+6
+5
+
+## embedded nul
+int main() {
+  char s[8] = "ab\0cd";
+  printf("%s %d %c\n", s, s[2], s[3]);
+  return 0;
+}
+===
+ab 0 c
+
+## goto free nesting
+int main() {
+  int i, j, n = 0;
+  for (i = 0; i < 5; i++) {
+    for (j = 0; j < 5; j++) {
+      if (j == 3) break;
+      if ((i + j) % 2) continue;
+      n += i * j;
+    }
+    if (i == 4) break;
+  }
+  printf("%d\n", n);
+  return 0;
+}
+===
+16
+
+## switch in loop
+int main() {
+  int i;
+  for (i = 0; i < 6; i++) {
+    switch (i) {
+    case 0: printf("z"); break;
+    case 1:
+    case 2: printf("a");
+    case 3: printf("b"); break;
+    default: printf("d"); continue;
+    }
+    printf(".");
+  }
+  printf("\n");
+  return 0;
+}
+===
+z.ab.ab.b.dd
+
+## switch loop inside
+int main() {
+  int i = 2;
+  switch (i) {
+  case 1: printf("1");
+  case 2:
+    while (i < 5) {
+      i++;
+      if (i == 4) break;
+    }
+    printf("%d", i);
+    break;
+  case 3: printf("3");
+  }
+  printf("\n");
+  return 0;
+}
+===
+4
+
+## switch default middle
+int f(int x) {
+  int r = 0;
+  switch (x) {
+  case 1: r += 1;
+  default: r += 10;
+  case 2: r += 100;
+  }
+  return r;
+}
+int main() {
+  printf("%d %d %d\n", f(1), f(2), f(9));
+  return 0;
+}
+===
+111 100 110
+
+## switch no match
+int main() {
+  switch (5) {
+  case 1: printf("x");
+  }
+  switch (5) {}
+  printf("ok\n");
+  return 0;
+}
+===
+ok
+
+## switch long
+int main() {
+  long l = 5000000000;
+  switch (l) {
+  case 5000000000: printf("big\n"); break;
+  default: printf("no\n");
+  }
+  return 0;
+}
+===
+big
+
+## switch return
+int f(int x) {
+  switch (x) {
+  case 0: return 5;
+  case 1: return 6;
+  }
+  return 7;
+}
+int main() {
+  printf("%d%d%d\n", f(0), f(1), f(2));
+  return 0;
+}
+===
+567
+
+## switch decl
+int main() {
+  int x = 2;
+  switch (x) {
+  case 1: {
+    int t = 1;
+    printf("%d", t);
+    break;
+  }
+  case 2: {
+    int t = 2;
+    printf("%d", t);
+  }
+  case 3: {
+    int t = 3;
+    printf("%d", t);
+  }
+  }
+  printf("\n");
+  return 0;
+}
+===
+23
+
+## nested switch
+int main() {
+  int a = 1, b = 2;
+  switch (a) {
+  case 1:
+    switch (b) {
+    case 2: printf("in"); break;
+    case 3: printf("no");
+    }
+    printf("out");
+    break;
+  case 2: printf("bad");
+  }
+  printf("\n");
+  return 0;
+}
+===
+inout
+
+## for no parts
+int main() {
+  int i = 0;
+  for (;;) {
+    i++;
+    if (i > 3) break;
+  }
+  for (; i < 6;) i++;
+  printf("%d\n", i);
+  return 0;
+}
+===
+6
+
+## for multi
+int main() {
+  int i, j;
+  for (i = 0, j = 10; i < j; i++, j--);
+  printf("%d %d\n", i, j);
+  return 0;
+}
+===
+5 5
+
+## for decl multi
+int main() {
+  for (int i = 0, j = 3; i < j; i++) printf("%d%d ", i, j);
+  printf("\n");
+  return 0;
+}
+===
+03 13 23 
+
+## ops prec
+int main() {
+  int a = 5, b = 3;
+  printf("%d %d %d %d %d %d\n", a | b & 1, a ^ b << 1, ~a & 7, -a % b, a - b * 2 + 1, a < b == 0);
+  printf("%d\n", a > b ? a : b > 2 ? 1 : 2);
+  return 0;
+}
+===
+5 3 2 -2 0 1
+5
+
+## hex
+int main() {
+  int x = 0xFF;
+  long y = 0xFFFFFFFFFF;
+  uint32 z = 0x80000000;
+  printf("%d %ld %u %d\n", x, y, z, 0x10 + 0X1f);
+  return 0;
+}
+===
+255 1099511627775 2147483648 47
+
+## suffix
+int main() {
+  long a = 5L;
+  uint64 b = 7UL;
+  uint32 c = 3u;
+  double d = 1e3;
+  float f = 2.5f;
+  double e = 1.5e-3;
+  double g = .5;
+  double h = 5.;
+  printf("%ld %lu %u %.1f %.1f %.4f %.2f %.1f\n", a, b, c, d, f, e, g, h);
+  return 0;
+}
+===
+5 7 3 1000.0 2.5 0.0015 0.50 5.0
+
+## unsigned lits
+int main() {
+  printf("%u %d\n", 4294967295u, 4294967295u > 0);
+  printf("%d\n", -1 < 0u);
+  printf("%d\n", (0u - 1) > 5);
+  return 0;
+}
+===
+4294967295 1
+0
+1
+
+## escapes
+int main() {
+  printf("a\tb\\c\"d\'e\x41\101\?\n");
+  printf("%d %d %d %d %d %d %d\n", '\n', '\t', '\0', '\\', '\'', '\x7f', '\a');
+  return 0;
+}
+===
+a	b\c"d'eAA?
+10 9 0 92 39 127 7
+
+## adj strings
+int main() {
+  printf("one "
+         "two "
+         "three\n");
+  return 0;
+}
+===
+one two three
+
+## comments
+int main() { /* a * b / c */
+  int x = 1; // end
+  x = x /* mid */ + 1;
+  printf("%d // not\n", x);
+  return 0;
+}
+===
+2 // not
+
+## global arr
+int g[3];
+double gd[2];
+char gs[6];
+int main() {
+  g[1] = 5;
+  gd[0] = 1.5;
+  gs[0] = 'o';
+  gs[1] = 'k';
+  gs[2] = 0;
+  printf("%d %d %.1f %.1f %s\n", g[0], g[1], gd[0], gd[1], gs);
+  return 0;
+}
+===
+0 5 1.5 0.0 ok
+
+## global struct
+struct P {
+  int x;
+  int y;
+};
+struct P gp;
+struct P* gq;
+int main() {
+  gp.x = 3;
+  gq = &gp;
+  gq->y = 4;
+  printf("%d %d %d\n", gp.x, gp.y, gq->x);
+  return 0;
+}
+===
+3 4 3
+
+## recursion again
+int fib(int n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+int main() {
+  printf("%d\n", fib(15));
+  return 0;
+}
+===
+610
+
+## mutual struct ptr
+struct T {
+  int v;
+  struct T* l;
+  struct T* r;
+};
+int sum(struct T* t) {
+  if (!t) return 0;
+  return t->v + sum(t->l) + sum(t->r);
+}
+int main() {
+  struct T a;
+  struct T b;
+  struct T c;
+  a.v = 1;
+  b.v = 2;
+  c.v = 3;
+  a.l = &b;
+  a.r = &c;
+  b.l = NULL;
+  b.r = NULL;
+  c.l = NULL;
+  c.r = NULL;
+  printf("%d\n", sum(&a));
+  return 0;
+}
+===
+6
+
+## swap
+void swap(int* a, int* b) {
+  int t = *a;
+  *a = *b;
+  *b = t;
+}
+int main() {
+  int x = 1, y = 2;
+  swap(&x, &y);
+  int a[2];
+  a[0] = 3;
+  a[1] = 4;
+  swap(&a[0], &a[1]);
+  printf("%d %d %d %d\n", x, y, a[0], a[1]);
+  return 0;
+}
+===
+2 1 4 3
+
+## ptr walk
+int main() {
+  int a[5];
+  int i;
+  for (i = 0; i < 5; i++) a[i] = i * i;
+  int* p;
+  int s = 0;
+  for (p = a; p < a + 5; p++) s += *p;
+  printf("%d %d\n", s, (int)(p - a));
+  p = &a[4];
+  while (p > a) {
+    printf("%d ", *p);
+    p--;
+  }
+  printf("\n");
+  return 0;
+}
+===
+30 5
+16 9 4 1 
+
+## ptr sub
+int main() {
+  int a[5];
+  int* p = &a[1];
+  int* q = &a[4];
+  printf("%d %d %d\n", (int)(q - p), p < q, p == q - 3);
+  p += 2;
+  q -= 1;
+  printf("%d\n", p == q);
+  return 0;
+}
+===
+3 1 1
+1
+
+## ptr index neg
+int main() {
+  int a[5];
+  int i;
+  for (i = 0; i < 5; i++) a[i] = i;
+  int* p = &a[3];
+  printf("%d %d %d\n", p[-1], p[0], p[1]);
+  *(p - 2) = 9;
+  printf("%d\n", a[1]);
+  return 0;
+}
+===
+2 3 4
+9
+
+## ptr to double
+int main() {
+  double d[3];
+  d[0] = 1.5;
+  d[1] = 2.5;
+  d[2] = 3.5;
+  double* p = d;
+  double s = 0;
+  int i;
+  for (i = 0; i < 3; i++) s += *p++;
+  printf("%.1f\n", s);
+  return 0;
+}
+===
+7.5
+
+## const char ptr
+int count(const char* s, char c) {
+  int n = 0;
+  int i;
+  for (i = 0; s[i] != '\0'; i++)
+    if (s[i] == c) n++;
+  return n;
+}
+int main() {
+  const char* t = "mississippi";
+  printf("%d %d\n", count(t, 's'), count("abc", 'z'));
+  return 0;
+}
+===
+4 0
+
+## char arr manip
+void up(char* s) {
+  int i;
+  for (i = 0; s[i]; i++)
+    if (s[i] >= 'a' && s[i] <= 'z') s[i] = s[i] - 32;
+}
+int main() {
+  char b[12] = "hello you";
+  up(b);
+  printf("%s %d\n", b, (int)strlen(b));
+  b[5] = 0;
+  printf("%s %d\n", b, (int)strlen(b));
+  return 0;
+}
+===
+HELLO YOU 9
+HELLO 5
+
+## rev string
+int main() {
+  char s[10] = "abcdef";
+  int i = 0, j = strlen(s) - 1;
+  while (i < j) {
+    char t = s[i];
+    s[i] = s[j];
+    s[j] = t;
+    i++;
+    j--;
+  }
+  printf("%s\n", s);
+  return 0;
+}
+===
+fedcba
+
+## str eq
+int main() {
+  char a[5] = "abc";
+  char* b = "abc";
+  printf("%d %d %d\n", strcmp(a, b) == 0, strcmp(a, "abd") < 0, strcmp("b", a) > 0);
+  return 0;
+}
+===
+1 1 1
+
+## int div neg
+int main() {
+  printf("%d %d %d %d\n", -7 / 2, -7 % 2, 7 / -2, 7 % -2);
+  long a = -9;
+  printf("%ld %ld\n", a / 4, a % 4);
+  return 0;
+}
+===
+-3 -1 -3 1
+-2 -1
+
+## mixed arith
+int main() {
+  int i = 7;
+  double d = 2;
+  float f = 0.5;
+  long l = 3;
+  printf("%.2f %.2f %.2f %ld\n", i / d, i * f, l + f, i * l);
+  return 0;
+}
+===
+3.50 3.50 3.50 21
+
+## compound mixed
+int main() {
+  int i = 7;
+  double d = 2.5;
+  d += i;
+  d *= 2;
+  d -= 0.5;
+  d /= 3;
+  printf("%.4f\n", d);
+  long l = 1;
+  l <<= 40;
+  l |= 5;
+  l ^= 1;
+  l &= 0xFFFFFFFFFF;
+  l >>= 2;
+  printf("%ld\n", l);
+  return 0;
+}
+===
+6.1667
+1
+
+## int += double
+int main() {
+  int i = 7;
+  i += 2.7;
+  printf("%d\n", i);
+  i *= 1.5;
+  printf("%d\n", i);
+  int a[2];
+  a[0] = 3;
+  a[0] += 1;
+  a[0] *= 2;
+  printf("%d\n", a[0]);
+  return 0;
+}
+===
+9
+13
+8
+
+## float compound
+int main() {
+  float f = 1.1;
+  f += 1.1;
+  f *= 1.1;
+  printf("%.8f\n", f);
+  float a[2];
+  a[0] = 0.1;
+  a[0] += 0.2;
+  printf("%.10f\n", a[0]);
+  return 0;
+}
+===
+2.42000008
+0.3000000119
+
+## float cmp
+int main() {
+  float f = 0.1;
+  double d = 0.1;
+  printf("%d %d %d\n", f == d, f == 0.1f, f > d);
+  return 0;
+}
+===
+0 1 1
+
+## int overflow
+int main() {
+  int a = 2147483647;
+  a = a + 1;
+  printf("%d\n", a);
+  a--;
+  printf("%d\n", a);
+  int b = a * 2;
+  printf("%d\n", b);
+  int c = 65536;
+  int e = c * c;
+  printf("%d\n", e);
+  int m = -2147483648;
+  e = -m;
+  int f = m - 1;
+  printf("%d %d\n", e, f);
+  return 0;
+}
+===
+-2147483648
+2147483647
+-2
+0
+-2147483648 2147483647
+
+## int ovf expr
+int main() {
+  int a = 2147483647;
+  int b = a + 1;
+  long c = b;
+  printf("%ld\n", c);
+  b = a * a;
+  printf("%d %d\n", b, b < 0);
+  b += a;
+  printf("%d\n", b);
+  return 0;
+}
+===
+-2147483648
+1 0
+-2147483648
+
+## long overflow
+int main() {
+  long a = 9223372036854775807;
+  a = a + 1;
+  printf("%ld\n", a);
+  a = a - 1;
+  printf("%ld\n", a);
+  long b = 3037000500;
+  printf("%ld\n", b * b);
+  return 0;
+}
+===
+-9223372036854775808
+9223372036854775807
+-9223372036709301616
+
+## hash
+int main() {
+  uint32 h = 2166136261u;
+  char* s = "hash me";
+  while (*s) {
+    h ^= *s++;
+    h *= 16777619u;
+  }
+  printf("%u\n", h);
+  uint64 k = 14695981039346656037UL;
+  char* t = "hash me";
+  int i;
+  for (i = 0; t[i]; i++) {
+    k ^= t[i];
+    k *= 1099511628211UL;
+  }
+  printf("%lu\n", k);
+  int g = 5381;
+  t = "abc";
+  for (i = 0; t[i]; i++) g = g * 33 + t[i];
+  printf("%d\n", g);
+  return 0;
+}
+===
+2372640957
+1933853516739740477
+193485963
+
+## lcg
+int main() {
+  uint32 x = 12345;
+  int i;
+  for (i = 0; i < 5; i++) {
+    x = x * 1103515245 + 12345;
+    printf("%u ", (x / 65536) % 32768);
+  }
+  printf("\n");
+  return 0;
+}
+===
+21468 9988 22117 3498 16927 
+
+## xorshift
+int main() {
+  uint32 x = 2463534242u;
+  int i;
+  for (i = 0; i < 4; i++) {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    printf("%u ", x);
+  }
+  printf("\n");
+  uint64 y = 88172645463325252UL;
+  for (i = 0; i < 3; i++) {
+    y ^= y << 13;
+    y ^= y >> 7;
+    y ^= y << 17;
+    printf("%lu ", y);
+  }
+  printf("\n");
+  return 0;
+}
+===
+723471715 2497366906 2064144800 2008045182 
+8748534153485358512 3040900993826735515 3453997556048239312 
+
+## bits
+int pop(uint32 v) {
+  int c = 0;
+  while (v) {
+    v &= v - 1;
+    c++;
+  }
+  return c;
+}
+int main() {
+  printf("%d %d %d\n", pop(0xF0F0u), pop(0xFFFFFFFFu), pop(0));
+  int x = 0;
+  x |= 1 << 3;
+  x |= 1 << 5;
+  x &= ~(1 << 3);
+  printf("%d %d\n", x, (x >> 5) & 1);
+  return 0;
+}
+===
+8 32 0
+32 1
+
+## sieve
+int main() {
+  int s[100];
+  int i, j, n = 0;
+  for (i = 0; i < 100; i++) s[i] = 1;
+  for (i = 2; i * i < 100; i++)
+    if (s[i])
+      for (j = i * i; j < 100; j += i) s[j] = 0;
+  for (i = 2; i < 100; i++)
+    if (s[i]) n++;
+  printf("%d\n", n);
+  return 0;
+}
+===
+25
+
+## bubble
+void sort(int* a, int n) {
+  int i, j;
+  for (i = 0; i < n - 1; i++)
+    for (j = 0; j < n - 1 - i; j++)
+      if (a[j] > a[j + 1]) {
+        int t = a[j];
+        a[j] = a[j + 1];
+        a[j + 1] = t;
+      }
+}
+int main() {
+  int a[6];
+  a[0] = 5;
+  a[1] = 2;
+  a[2] = 9;
+  a[3] = 1;
+  a[4] = 7;
+  a[5] = 3;
+  sort(a, 6);
+  int i;
+  for (i = 0; i < 6; i++) printf("%d ", a[i]);
+  printf("\n");
+  sort(a + 2, 2);
+  return 0;
+}
+===
+1 2 3 5 7 9 
+
+## quick
+void qs(int* a, int l, int r) {
+  if (l >= r) return;
+  int p = a[(l + r) / 2], i = l, j = r;
+  while (i <= j) {
+    while (a[i] < p) i++;
+    while (a[j] > p) j--;
+    if (i <= j) {
+      int t = a[i];
+      a[i++] = a[j];
+      a[j--] = t;
+    }
+  }
+  qs(a, l, j);
+  qs(a, i, r);
+}
+int main() {
+  int a[8];
+  int i;
+  for (i = 0; i < 8; i++) a[i] = (i * 37) % 11;
+  qs(a, 0, 7);
+  for (i = 0; i < 8; i++) printf("%d ", a[i]);
+  printf("\n");
+  return 0;
+}
+===
+0 1 2 4 5 6 8 9 
+
+## matrix
+int main() {
+  int a[2][2];
+  int b[2][2];
+  int c[2][2];
+  int i, j, k;
+  for (i = 0; i < 2; i++)
+    for (j = 0; j < 2; j++) {
+      a[i][j] = i + j;
+      b[i][j] = i * j + 1;
+      c[i][j] = 0;
+    }
+  for (i = 0; i < 2; i++)
+    for (j = 0; j < 2; j++)
+      for (k = 0; k < 2; k++) c[i][j] += a[i][k] * b[k][j];
+  printf("%d %d %d %d\n", c[0][0], c[0][1], c[1][0], c[1][1]);
+  return 0;
+}
+===
+1 2 3 5
+
+## row pointer arg
+int sum(int* r, int n) {
+  int s = 0, i;
+  for (i = 0; i < n; i++) s += r[i];
+  return s;
+}
+int main() {
+  int m[3][4];
+  int i, j;
+  for (i = 0; i < 3; i++)
+    for (j = 0; j < 4; j++) m[i][j] = i * j;
+  printf("%d %d\n", sum(m[1], 4), sum(m[2], 4));
+  return 0;
+}
+===
+6 12
+
+## 3d
+int main() {
+  int m[2][3][4];
+  int i, j, k, s = 0;
+  for (i = 0; i < 2; i++)
+    for (j = 0; j < 3; j++)
+      for (k = 0; k < 4; k++) m[i][j][k] = i * 100 + j * 10 + k;
+  for (i = 0; i < 2; i++) s += m[i][2][3];
+  printf("%d %d\n", s, m[1][0][2]);
+  return 0;
+}
+===
+146 102
+
+## cond exprs
+int main() {
+  int a = 1, b = 0;
+  printf("%d%d%d%d\n", a && !b, a || b, !(a && b), (a || b) && (a && b));
+  int c = a && b || !b;
+  printf("%d\n", c);
+  return 0;
+}
+===
+1110
+1
+
+## short circuit
+int n = 0;
+int t() {
+  n++;
+  return 1;
+}
+int main() {
+  int x = 0 && t();
+  x = 1 || t();
+  printf("%d %d\n", x, n);
+  x = 1 && t();
+  x = 0 || t();
+  printf("%d %d\n", x, n);
+  if (n > 5 && t()) x = 9;
+  printf("%d\n", n);
+  return 0;
+}
+===
+1 0
+1 2
+2
+
+## effect logical
+int n = 0;
+int t(int v) {
+  n += v;
+  return v;
+}
+int main() {
+  t(1) && t(2);
+  t(0) && t(4);
+  t(0) || t(8);
+  t(1) ? t(16) : t(32);
+  printf("%d\n", n);
+  return 0;
+}
+===
+28
+
+## sizeof
+struct P {
+  int x;
+  int y;
+};
+int main() {
+  int a[10];
+  char c;
+  double d;
+  long l;
+  struct P p;
+  printf("%d %d %d %d %d %d\n", (int)sizeof(a), (int)sizeof(c), (int)sizeof d, (int)sizeof(l),
+         (int)sizeof(int), (int)sizeof(p));
+  return 0;
+}
+===
+40 1 8 8 4 8
+
+## char arith
+int main() {
+  char c = 'a';
+  c += 2;
+  printf("%c", c);
+  c = c - 1;
+  printf("%c", c);
+  int d = c - 'a' + 1;
+  printf("%d", d);
+  char u = c - 'a' + 'A';
+  printf("%c\n", u);
+  printf("%d\n", 'a' + 'b');
+  return 0;
+}
+===
+cb2B
+195
+
+## char from arr
+int main() {
+  char* h = "0123456789abcdef";
+  int v = 0xBEEF;
+  char o[5];
+  int i;
+  for (i = 3; i >= 0; i--) {
+    o[i] = h[v & 15];
+    v >>= 4;
+  }
+  o[4] = 0;
+  printf("%s\n", o);
+  return 0;
+}
+===
+beef
+
+## digit conv
+int main() {
+  char* s = "1234";
+  int v = 0;
+  while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+  printf("%d\n", v);
+  return 0;
+}
+===
+1234
+
+## itoa rec
+void pr(int n) {
+  if (n >= 10) pr(n / 10);
+  printf("%c", '0' + n % 10);
+}
+int main() {
+  pr(90210);
+  printf("\n");
+  return 0;
+}
+===
+90210
+
+## var in block
+int main() {
+  int x = 1;
+  {
+    int x = 2;
+    {
+      int x = 3;
+      printf("%d", x);
+    }
+    printf("%d", x);
+  }
+  printf("%d\n", x);
+  return 0;
+}
+===
+321
+
+## case names
+int main() {
+  int a = 1;
+  int A = 2;
+  int aA = 3;
+  int Aa = 4;
+  printf("%d%d%d%d\n", a, A, aA, Aa);
+  return 0;
+}
+===
+1234
+
+## case fields
+struct S {
+  int v;
+  int V;
+};
+int main() {
+  struct S s;
+  s.v = 1;
+  s.V = 2;
+  struct S* p = &s;
+  printf("%d %d %d\n", s.v, s.V, p->V);
+  return 0;
+}
+===
+1 2 2
+
+## global local case
+int N = 5;
+int f(int n) { return n + N; }
+int main() {
+  int n = 1;
+  printf("%d %d %d\n", n, N, f(2));
+  return 0;
+}
+===
+1 5 7
+
+## vm words
+int main() {
+  int begin = 1, end = 2, then = 3, div = 4, mod = 5, and = 6, or = 7, not = 8, xor = 9, nil = 10, type = 11,
+      var = 12, strin = 13, integer = 14, real = 15, result = 16, array = 17, of = 18, program = 19,
+      unit = 20;
+  printf("%d\n", begin + end + then + div + mod + and + or + not + xor + nil + type + var + strin + integer +
+                     real + result + array + of + program + unit);
+  return 0;
+}
+===
+210
+
+## builtin names as vars
+int main() {
+  int length = 1, copy = 2, pos = 3, ord = 4, chr = 5, inc = 6, dec = 7, low = 8, high = 9, random = 10,
+      round = 11, write = 12, halt = 13;
+  length++;
+  copy += pos;
+  printf("%d %d %d\n", length, copy, ord + chr + inc + dec + low + high + random + round + write + halt);
+  return 0;
+}
+===
+2 5 85
+
+## unsigned div
+int main() {
+  uint32 a = 4000000000u;
+  printf("%u %u %u\n", a / 3, a % 7, a >> 4);
+  int b = -1;
+  uint32 c = b;
+  printf("%u %d\n", c, c > a);
+  printf("%u\n", a + a);
+  return 0;
+}
+===
+1333333333 3 250000000
+4294967295 1
+3705032704
+
+## unsigned mixed
+int main() {
+  uint32 u = 5;
+  int i = -10;
+  printf("%u %d %d\n", u + i, u + i > 0, (int)(u + i));
+  long l = u + i;
+  printf("%ld\n", l);
+  printf("%u\n", u * i);
+  return 0;
+}
+===
+4294967291 1 -5
+4294967291
+4294967246
+
+## uint64 mixed
+int main() {
+  uint64 u = 5;
+  int i = -10;
+  printf("%lu %d\n", (u + i), u + i > 0);
+  printf("%lu\n", (u / 2));
+  uint64 m = 18446744073709551615UL;
+  printf("%lu %lu %d\n", (m / 10), (m % 10), m > 5);
+  double d = m;
+  printf("%.0f\n", d);
+  return 0;
+}
+===
+18446744073709551611 1
+2
+1844674407370955161 5 1
+18446744073709551616
+
+## byte arith
+int main() {
+  byte a = 200, b = 100;
+  int c = a + b;
+  byte d = a + b;
+  printf("%d %d %d\n", c, d, a * b);
+  a = a << 1;
+  printf("%d\n", a);
+  b = ~b;
+  printf("%d\n", b);
+  return 0;
+}
+===
+300 44 20000
+144
+155
+
+## real to ints
+int main() {
+  double d = 300.7;
+  int i = (int)d;
+  long l = (long)d;
+  byte b = (byte)(int)d;
+  char c = (char)(int)65.9;
+  printf("%d %ld %d %c\n", i, l, b, c);
+  printf("%d\n", (int)-0.9);
+  return 0;
+}
+===
+300 300 44 A
+0
+
+## return conv
+int f() { return 'a'; }
+long g(int x) { return x; }
+double h(int x) { return x; }
+byte k(int x) { return x; }
+char m(int x) { return x; }
+uint32 q(int x) { return x; }
+int main() {
+  printf("%d %ld %.1f %d %c %u\n", f(), g(-3), h(4), k(259), m(321), q(-1));
+  return 0;
+}
+===
+97 -3 4.0 3 A 4294967295
+
+## param conv
+int f(byte b) { return b; }
+int g(char c) { return c; }
+long h(long l) { return l; }
+long u(uint32 v) { return v; }
+int i(int x) { return x; }
+double d(float x) { return x; }
+int main() {
+  printf("%d %d %ld %ld %d %.10f\n", f(257), g(65), h(-1), u(-1), i(4294967297), d(0.1));
+  return 0;
+}
+===
+1 65 -1 4294967295 1 0.1000000015
+
+## param modify
+int f(byte b) {
+  b = b + 1;
+  return b;
+}
+int main() {
+  printf("%d %d\n", f(255), f(1));
+  return 0;
+}
+===
+0 2
+
+## void return again
+void f(int x) {
+  if (x > 1) {
+    printf("big\n");
+    return;
+  }
+  printf("small\n");
+}
+int main() {
+  f(1);
+  f(2);
+  return 0;
+}
+===
+small
+big
+
+## comma decl
+int main() {
+  int a = 1, b = a + 1, *p = &b, c[2];
+  c[0] = *p;
+  printf("%d %d %d\n", a, b, c[0]);
+  return 0;
+}
+===
+1 2 2
+
+## empty stmts
+int main() {
+  ;
+  ;
+  if (1)
+    ;
+  else
+    ;
+  for (int i = 0; i < 3; i++);
+  while (0);
+  printf("ok\n");
+  return 0;
+}
+===
+ok
+
+## dangling else again
+int main() {
+  int a = 1, b = 0;
+  if (a)
+    if (b) printf("x\n");
+    else printf("y\n");
+  return 0;
+}
+===
+y
+
+## exit in fn
+void die() {
+  printf("bye\n");
+  exit(3);
+}
+int main() {
+  die();
+  printf("no\n");
+  return 0;
+}
+=== exit 3
+bye
+
+## printf mix
+int main() {
+  printf("%5s|%-5s|%.2s|%c|%%|%i|%5.1f|%-8d|%+.2e\n", "ab", "cd", "xyz", 'q', 42, 3.14159, 7, 12345.678);
+  return 0;
+}
+===
+   ab|cd   |xy|q|%|42|  3.1|7       |+1.23e+04
+
+## printf ll
+int main() {
+  long a = -5;
+  printf("%ld %5ld|%-5ld|%05ld %lu\n", a, a, a, a, 5L);
+  return 0;
+}
+===
+-5    -5|-5   |-0005 5
+
+## float print
+int main() {
+  float f = 3.14159;
+  printf("%f %.2f %g %e\n", f, f, f, f);
+  double d = 1.0 / 3;
+  printf("%f %.15f %g\n", d, d, d);
+  return 0;
+}
+===
+3.141590 3.14 3.14159 3.141590e+00
+0.333333 0.333333333333333 0.333333
+
+## neg zero etc
+int main() {
+  double z = 0.0;
+  printf("%.1f %.1f\n", -z, z);
+  printf("%g %g\n", 1e300 * 1e10, -1e300 * 1e10);
+  return 0;
+}
+===
+-0.0 0.0
+inf -inf
+
+## math
+int main() {
+  printf("%.4f %.4f %.4f %.4f %.1f %.1f\n", sqrt(2.0), sin(1.0), exp(1.0), 2.3026, floor(2.7), ceil(2.1));
+  printf("%.1f %d\n", 2.5, abs(-3));
+  printf("%.4f\n", pow(2, 0.5));
+  return 0;
+}
+===
+1.4142 0.8415 2.7183 2.3026 2.0 3.0
+2.5 3
+1.4142
+
+## nested call args
+int add(int a, int b) { return a + b; }
+int main() {
+  printf("%d\n", add(add(1, 2), add(3, add(4, 5))));
+  return 0;
+}
+===
+15
+
+## arr elem swap struct
+struct P {
+  int k;
+  char n[4];
+};
+int main() {
+  struct P a[2];
+  a[0].k = 1;
+  a[1].k = 2;
+  a[0].n[0] = 'x';
+  a[0].n[1] = 0;
+  a[1].n[0] = 'y';
+  a[1].n[1] = 0;
+  struct P t = a[0];
+  a[0] = a[1];
+  a[1] = t;
+  printf("%d%s %d%s\n", a[0].k, a[0].n, a[1].k, a[1].n);
+  return 0;
+}
+===
+2y 1x
+
+## struct ptr param
+struct A {
+  int n;
+  int d[4];
+};
+void push(struct A* s, int v) { s->d[s->n++] = v; }
+int pop(struct A* s) { return s->d[--s->n]; }
+int main() {
+  struct A s;
+  s.n = 0;
+  push(&s, 3);
+  push(&s, 4);
+  printf("%d", pop(&s));
+  printf("%d%d\n", pop(&s), s.n);
+  return 0;
+}
+===
+430
+
+## addr of field
+struct P {
+  int x;
+  int y;
+};
+void set(int* p) { *p = 8; }
+int main() {
+  struct P a;
+  a.x = 1;
+  a.y = 2;
+  set(&a.y);
+  struct P* q = &a;
+  set(&q->x);
+  printf("%d %d\n", a.x, a.y);
+  struct P r[2];
+  set(&r[1].x);
+  printf("%d\n", r[1].x);
+  return 0;
+}
+===
+8 8
+8
+
+## return ptr
+int* pick(int* a, int* b, int w) { return w ? a : b; }
+int main() {
+  int x = 1, y = 2;
+  *pick(&x, &y, 0) = 5;
+  printf("%d %d %d\n", x, y, *pick(&x, &y, 1));
+  return 0;
+}
+===
+1 5 1
+
+## return char ptr
+char* name(int d) {
+  switch (d) {
+  case 0: return "sun";
+  case 1: return "mon";
+  }
+  return "?";
+}
+int main() {
+  printf("%s %s %s\n", name(0), name(1), name(7));
+  return 0;
+}
+===
+sun mon ?
+
+## char ptr array
+int main() {
+  char* n[3];
+  n[0] = "zero";
+  n[1] = "one";
+  n[2] = "two";
+  int i;
+  for (i = 0; i < 3; i++) printf("%s ", n[i]);
+  printf("%c\n", n[1][2]);
+  return 0;
+}
+===
+zero one two e
+
+## char ptr field
+struct S {
+  char* n;
+  int a;
+};
+int main() {
+  struct S s;
+  s.n = "bob";
+  s.a = 3;
+  struct S* p = &s;
+  printf("%s %d %c %s\n", s.n, p->a, p->n[1], p->n);
+  return 0;
+}
+===
+bob 3 o bob
+
+## substr ptr
+int main() {
+  char* s = "hello world";
+  char* t = s + 6;
+  printf("%s %c %d\n", t, *(t + 1), (int)(t - s));
+  return 0;
+}
+===
+world o 6
+
+## find char
+char* find(char* s, char c) {
+  while (*s && *s != c) s++;
+  return *s ? s : NULL;
+}
+int main() {
+  char* p = find("key=val", '=');
+  if (p) printf("%s\n", p + 1);
+  p = find("abc", '=');
+  if (p == NULL) printf("none\n");
+  return 0;
+}
+===
+val
+none
+
+## const locals
+int main() {
+  const int n = 5;
+  const double k = 2.5;
+  int a[5];
+  int i;
+  for (i = 0; i < n; i++) a[i] = i;
+  printf("%d %.1f\n", a[n - 1], k * n);
+  return 0;
+}
+===
+4 12.5
+
+## vla
+int main() {
+  int n = 4;
+  int a[n];
+  int i;
+  for (i = 0; i < n; i++) a[i] = i * 2;
+  printf("%d\n", a[3]);
+  return 0;
+}
+===
+6
+
+## ternary mix
+int main() {
+  int a = 1;
+  double d = a ? 1 : 2.5;
+  printf("%.1f %.1f\n", d, a ? 1 : 2.5);
+  long l = a ? 5000000000 : 1;
+  printf("%ld\n", l);
+  return 0;
+}
+===
+1.0 1.0
+5000000000
+
+## ternary ptr
+int main() {
+  int x = 1, y = 2;
+  int* p = x > 5 ? &x : &y;
+  printf("%d\n", *p);
+  p = x ? NULL : &x;
+  printf("%d\n", p == NULL);
+  return 0;
+}
+===
+2
+1
+
+## ternary lval calls
+int f(int x) { return x * 2; }
+int main() {
+  int a = 3;
+  int b = f(a > 2 ? a : 0) + (a == 3 ? f(1) : f(2));
+  printf("%d\n", b);
+  return 0;
+}
+===
+8
+
+## assign chain again
+int main() {
+  int a, b, c;
+  a = b = c = 7;
+  printf("%d%d%d\n", a, b, c);
+  double d;
+  int i;
+  d = i = 3;
+  printf("%.1f %d\n", d, i);
+  byte x;
+  int y;
+  y = x = 300;
+  printf("%d %d\n", x, y);
+  return 0;
+}
+===
+777
+3.0 3
+44 44
+
+## assign in expr
+int main() {
+  int a;
+  int b = (a = 5) + 1;
+  printf("%d %d\n", a, b);
+  if ((a = 0)) printf("no\n");
+  int c;
+  while ((c = a) < 3) a++;
+  printf("%d\n", c);
+  return 0;
+}
+===
+5 6
+3
+
+## incr exprs
+int main() {
+  int i = 3;
+  int a = i++ * 2;
+  int b = --i + 1;
+  int c = i--;
+  printf("%d %d %d %d\n", a, b, c, i);
+  long l = 5;
+  long m = l-- + 1;
+  printf("%ld %ld\n", l, m);
+  return 0;
+}
+===
+6 4 3 2
+4 6
+
+## incr ptr
+int main() {
+  int a[3];
+  a[0] = 1;
+  a[1] = 2;
+  a[2] = 3;
+  int* p = a;
+  int x = *p++;
+  int y = *++p;
+  int z = (*p)--;
+  printf("%d %d %d %d\n", x, y, z, a[2]);
+  return 0;
+}
+===
+1 3 3 2
+
+## incr float
+int main() {
+  float f = 1.5;
+  float g = f++;
+  double d = 2.5;
+  ++d;
+  d--;
+  printf("%.1f %.1f %.1f\n", f, g, d);
+  return 0;
+}
+===
+2.5 1.5 2.5
+
+## incr byte
+int main() {
+  byte b = 255;
+  byte c = b++;
+  printf("%d %d\n", b, c);
+  b = 0;
+  c = --b;
+  printf("%d %d\n", b, c);
+  byte a[1];
+  a[0] = 255;
+  int d = a[0]++;
+  printf("%d %d\n", a[0], d);
+  d = --a[0];
+  printf("%d %d\n", a[0], d);
+  return 0;
+}
+===
+0 255
+255 255
+0 255
+255 255
+
+## incr uint32
+int main() {
+  uint32 u = 4294967295u;
+  uint32 v = u++;
+  printf("%u %u\n", u, v);
+  v = --u;
+  printf("%u %u\n", u, v);
+  return 0;
+}
+===
+0 4294967295
+4294967295 4294967295
+
+## compound value
+int main() {
+  int i = 5;
+  int a = (i += 3) * 2;
+  byte b = 250;
+  int c = (b += 10);
+  printf("%d %d %d %d\n", i, a, b, c);
+  int r[2];
+  r[0] = 1;
+  int d = (r[0] <<= 4) + 1;
+  printf("%d %d\n", r[0], d);
+  return 0;
+}
+===
+8 16 4 4
+16 17
+
+## compound char
+int main() {
+  char s[4] = "abc";
+  s[0] += 1;
+  s[1] -= 1;
+  s[2]++;
+  printf("%s\n", s);
+  char c = 'x';
+  int k = (c += 1);
+  printf("%c %d\n", c, k);
+  return 0;
+}
+===
+bad
+y 121
+
+## big switch perf
+int f(int c) {
+  switch (c) {
+  case 'a':
+  case 'e':
+  case 'i':
+  case 'o':
+  case 'u': return 1;
+  default: return 0;
+  }
+}
+int main() {
+  char* s = "the quick brown fox";
+  int n = 0;
+  while (*s) n += f(*s++);
+  printf("%d\n", n);
+  return 0;
+}
+===
+5
+
+## neg const case
+int main() {
+  int x = -3;
+  switch (x) {
+  case -3: printf("m3\n"); break;
+  case 3: printf("p3\n");
+  }
+  return 0;
+}
+===
+m3
+
+## char case
+int main() {
+  char c = '\n';
+  switch (c) {
+  case '\n': printf("nl\n"); break;
+  case 'n': printf("n\n");
+  }
+  switch ('b') {
+  case 98: printf("98\n");
+  }
+  return 0;
+}
+===
+nl
+98
+
+## while true break
+int main() {
+  int n = 0;
+  while (1) {
+    if (++n >= 5) break;
+  }
+  printf("%d\n", n);
+  do { n--; } while (n > 0 && n != 2);
+  printf("%d\n", n);
+  return 0;
+}
+===
+5
+2
+
+## collatz
+int main() {
+  long n = 27;
+  int s = 0;
+  while (n != 1) {
+    n = n % 2 == 0 ? n / 2 : 3 * n + 1;
+    s++;
+  }
+  printf("%d\n", s);
+  return 0;
+}
+===
+111
+
+## gcd
+int gcd(int a, int b) { return b ? gcd(b, a % b) : a; }
+int main() {
+  printf("%d %d\n", gcd(48, 36), gcd(17, 5));
+  return 0;
+}
+===
+12 1
+
+## pi
+int main() {
+  double p = 0;
+  int i;
+  for (i = 0; i < 1000; i++) p += (i % 2 ? -1.0 : 1.0) / (2 * i + 1);
+  printf("%.6f\n", 4 * p);
+  return 0;
+}
+===
+3.140593
+
+## proto conv
+double avg(int a, int b);
+int main() {
+  printf("%.2f\n", avg(1, 2));
+  return 0;
+}
+double avg(int a, int b) { return (a + b) / 2.0; }
+===
+1.50
+
+## fn void args
+int f(void) { return 3; }
+int main(void) {
+  printf("%d\n", f());
+  return 0;
+}
+===
+3
+
+## array of ptr
+int main() {
+  int x = 1, y = 2;
+  int* p[2];
+  p[0] = &x;
+  p[1] = &y;
+  *p[1] = 7;
+  printf("%d %d\n", *p[0], y);
+  return 0;
+}
+===
+1 7
+
+## struct ptr array
+struct P {
+  int v;
+};
+int main() {
+  struct P a;
+  struct P b;
+  struct P* l[2];
+  a.v = 4;
+  b.v = 5;
+  l[0] = &a;
+  l[1] = &b;
+  l[0]->v++;
+  printf("%d %d\n", l[0]->v, l[1]->v);
+  return 0;
+}
+===
+5 5
+
+## not chain
+int main() {
+  int a = 0;
+  printf("%d %d %d\n", !a, !!a, !(a == 0));
+  char c = 0;
+  printf("%d\n", !c);
+  double d = 0;
+  printf("%d\n", !d);
+  return 0;
+}
+===
+1 0 0
+1
+1
+
+## bitwise bool
+int main() {
+  int a = 3, b = 4;
+  printf("%d %d %d %d\n", (a > 2) & (b > 2), (a > 5) | (b > 2), (a > 2) ^ (b > 2), ~(a > 2));
+  return 0;
+}
+===
+1 1 0 -2
+
+## bool arith
+int main() {
+  int a = 3, b = 4;
+  int n = (a < b) + (b < a) + (a != b) * 2;
+  printf("%d %d %.1f\n", n, -(a < b), (a < b) * 1.5);
+  return 0;
+}
+===
+3 -1 1.5
+
+## bool cmp
+int main() {
+  int a = 3, b = 4;
+  printf("%d %d %d\n", (a < b) == 1, (a < b) == (b > a), (a < b) > (b < a));
+  return 0;
+}
+===
+1 1 1
+
+## bool index
+int main() {
+  int c[2];
+  c[0] = 0;
+  c[1] = 0;
+  int i;
+  for (i = 0; i < 5; i++) c[i > 1]++;
+  printf("%d %d\n", c[0], c[1]);
+  return 0;
+}
+===
+2 3
+
+## bool to params
+int f(int x) { return x + 1; }
+double g(double x) { return x + 1; }
+int main() {
+  int a = 2;
+  printf("%d %.1f\n", f(a == 2), g(a == 2));
+  return 0;
+}
+===
+2 2.0
+
+## bool in switch
+int main() {
+  int a = 2;
+  switch (a == 2) {
+  case 1: printf("t\n"); break;
+  case 0: printf("f\n");
+  }
+  return 0;
+}
+===
+t
+
+## bool returned
+int f(int a) { return a > 1; }
+int main() {
+  int x = f(2) + f(3) + f(0);
+  printf("%d\n", x);
+  return 0;
+}
+===
+2
+
+## char array forms
+char g[] = "glob";
+char h[10] = "hi";
+int main() {
+  char a[] = "local";
+  char b[3] = "xy";
+  char e[6] = "";
+  char f[4] = "full";
+  printf("%s %s %s %s [%s] %d %d %d %c%c\n", g, h, a, b, e, (int)sizeof(a), (int)sizeof(g), h[9], f[0], f[3]);
+  int i;
+  for (i = 0; i < 4; i++) {
+    g[i] = g[i] - 32;
+    a[i] = a[i] - 32;
+  }
+  printf("%s %s\n", g, a);
+  return 0;
+}
+===
+glob hi local xy [] 6 5 0 fl
+GLOB LOCAl
+
+## char array in loop
+int main() {
+  int k;
+  for (k = 0; k < 3; k++) {
+    char s[6] = "ab";
+    s[k] = 'X';
+    int n = strlen(s);
+    printf("%s%d ", s, n);
+  }
+  printf("\n");
+  return 0;
+}
+===
+Xb2 aX2 abX3 
+
+## char array in switch
+int main() {
+  int k;
+  for (k = 0; k < 3; k++) switch (k) {
+    case 0:
+    case 2: {
+      char s[6] = "abc";
+      s[k] = '-';
+      printf("%s ", s);
+      break;
+    }
+    case 1:;
+      char t[6] = "xy";
+      t[0] = 'q';
+      printf("%s%d ", t, t[4]);
+    }
+  printf("\n");
+  return 0;
+}
+===
+-bc qy0 ab- 
+
+## unsigned const compare
+int main() {
+  printf("%d %d %d %u %u\n", -1 < 1u, -1 > 1u, 0u - 1u > 5u, -7 / 2u, -7 % 3u);
+  return 0;
+}
+===
+0 1 1 2147483644 0
+
+## matrix param write
+void fill(int m[3][3], int v) {
+  int i, j;
+  for (i = 0; i < 3; i++)
+    for (j = 0; j < 3; j++) m[i][j] = v + i * j;
+  m[1][1]++;
+  m[2][2] *= 2;
+}
+int tr(int m[3][3]) {
+  int i, s = 0;
+  for (i = 0; i < 3; i++) s += m[i][i];
+  return s;
+}
+int main() {
+  int m[3][3];
+  fill(m, 5);
+  printf("%d %d %d\n", tr(m), m[2][1], m[2][2]);
+  return 0;
+}
+===
+30 7 18
+
+## matrix pass on
+int sum(int m[2][2]) { return m[0][0] + m[0][1] + m[1][0] + m[1][1]; }
+int twice(int m[2][2]) { return sum(m) * 2; }
+int main() {
+  int m[2][2];
+  m[0][0] = 1;
+  m[0][1] = 2;
+  m[1][0] = 3;
+  m[1][1] = 4;
+  printf("%d\n", twice(m));
+  return 0;
+}
+===
+20
+
+## param kinds modify
+int a(char c) {
+  c = c + 1;
+  c += 2;
+  c++;
+  return c;
+}
+int b(uint32 u) {
+  u = u - 1;
+  u += 2;
+  u--;
+  return u == 0;
+}
+int c(uint16 w) {
+  w = w + 1;
+  return w;
+}
+int d(uint32 u) {
+  u--;
+  return u > 5;
+}
+double e(double x) {
+  x = 5;
+  return x / 2;
+}
+double f(float x) {
+  x = 0.1;
+  return x;
+}
+long g(long l) {
+  l = l * 2;
+  l++;
+  return l;
+}
+int h(int i) {
+  i = i * 2;
+  i /= 3;
+  i++;
+  return i;
+}
+int main() {
+  printf("%d %d %d %d %.2f %.12f %ld %d\n", a(254), b(0), c(65535), d(0), e(1), f(1), g(3), h(7));
+  return 0;
+}
+===
+2 1 0 1 2.50 0.100000001490 7 5
+
+## param kinds more
+int a(byte b) {
+  b += 200;
+  return b;
+}
+int b(byte b) {
+  int x = b++;
+  return x + b;
+}
+int c(byte b) {
+  int x = --b;
+  return x;
+}
+int d(char c) { return ++c; }
+int main() {
+  printf("%d %d %d %d\n", a(100), b(255), c(0), d(255));
+  return 0;
+}
+===
+44 255 255 0
+
+## struct field through index
+struct P {
+  int x;
+  int y;
+};
+int main() {
+  struct P a[3];
+  int i;
+  for (i = 0; i < 3; i++) {
+    a[i].x = i;
+    a[i].y = 10 * i;
+  }
+  struct P* p = a;
+  int s = 0;
+  for (i = 0; i < 3; i++) s += p[i].x * p[i].y;
+  p[1].x = 9;
+  p[2].y++;
+  printf("%d %d %d %d\n", s, a[1].x, a[2].y, (p + 2)->x);
+  struct P t = p[2];
+  printf("%d %d\n", t.x, t.y);
+  p[0] = p[2];
+  printf("%d\n", a[0].y);
+  return 0;
+}
+===
+50 9 21 2
+2 21
+21
+
+## array of char ptr index
+int main() {
+  char* n[3];
+  n[0] = "zero";
+  n[1] = "one";
+  n[2] = "two";
+  int i, j;
+  for (i = 0; i < 3; i++)
+    for (j = 0; n[i][j]; j++) printf("%c.", n[i][j]);
+  printf("%d\n", n[2][0] == 't');
+  return 0;
+}
+===
+z.e.r.o.o.n.e.t.w.o.1
+
+## struct with ptr array
+struct T {
+  char* names[3];
+  int* p[2];
+};
+int main() {
+  struct T t;
+  int v = 4;
+  int w[2];
+  w[1] = 6;
+  t.names[1] = "mid";
+  t.p[0] = &v;
+  t.p[1] = w;
+  printf("%s %c %d %d\n", t.names[1], t.names[1][2], *t.p[0], t.p[1][1]);
+  t.p[1][0] = 3;
+  printf("%d\n", w[0]);
+  return 0;
+}
+===
+mid d 4 6
+3
+
+## long params
+long g(long l) {
+  l = l * 1000000000;
+  return l;
+}
+long h(long l) {
+  l *= 1000000000;
+  l++;
+  return l;
+}
+long k(long l) {
+  long* p = &l;
+  *p = *p * 1000000000;
+  return l;
+}
+uint64 m(uint64 u) {
+  u = u - 1;
+  return u;
+}
+long up(long n) {
+  long r = 1;
+  while (n > 0) {
+    r *= 10;
+    n--;
+  }
+  return r;
+}
+int main() {
+  int x = 3;
+  printf("%ld %ld %ld %ld %ld %lu %ld\n", g(3), h(3), g(x), h(x), k(x), m(0), up(12));
+  return 0;
+}
+===
+3000000000 3000000001 3000000000 3000000001 3000000000 18446744073709551615 1000000000000
+
+## byte param through pointer
+void inc(byte* p) { *p = *p + 1; }
+int f(byte b) {
+  inc(&b);
+  return b;
+}
+int main() {
+  printf("%d %d\n", f(255), f(7));
+  return 0;
+}
+===
+0 8
+
+## recursion long
+long fact(long n) { return n < 2 ? 1 : n * fact(n - 1); }
+long fib(long n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+long gcd(long a, long b) {
+  while (b) {
+    long t = a % b;
+    a = b;
+    b = t;
+  }
+  return a;
+}
+int main() {
+  printf("%ld %ld %ld\n", fact(20), fib(20), gcd(1000000007L * 6, 1000000007L * 4));
+  return 0;
+}
+===
+2432902008176640000 6765 2000000014
+
+## null param reassigned
+struct N {
+  int v;
+  struct N* next;
+};
+struct N pool[5];
+int used = 0;
+struct N* push(struct N* head, int v) {
+  struct N* n = &pool[used++];
+  n->v = v;
+  n->next = head;
+  head = n;
+  return head;
+}
+int total(struct N* h) {
+  int s = 0;
+  while (h != NULL) {
+    s = s * 10 + h->v;
+    h = h->next;
+  }
+  return s;
+}
+int main() {
+  struct N* l = NULL;
+  int i;
+  for (i = 1; i < 5; i++) l = push(l, i);
+  printf("%d %d\n", total(l), total(NULL));
+  return 0;
+}
+===
+4321 0
+
+## reverse list
+struct N {
+  int v;
+  struct N* next;
+};
+struct N* rev(struct N* h) {
+  struct N* p = NULL;
+  while (h) {
+    struct N* t = h->next;
+    h->next = p;
+    p = h;
+    h = t;
+  }
+  return p;
+}
+int main() {
+  struct N a[4];
+  int i;
+  for (i = 0; i < 4; i++) {
+    a[i].v = i;
+    a[i].next = i < 3 ? &a[i + 1] : NULL;
+  }
+  struct N* r = rev(&a[0]);
+  while (r) {
+    printf("%d", r->v);
+    r = r->next;
+  }
+  printf("\n");
+  return 0;
+}
+===
+3210
+
+## write through element pointer
+int main() {
+  char b[3][8];
+  int i;
+  for (i = 0; i < 3; i++) {
+    b[i][0] = 'a' + i;
+    b[i][1] = 0;
+  }
+  printf("%s%s%s\n", b[0], b[1], b[2]);
+  char* r[2];
+  char w[4] = "abc";
+  r[0] = w;
+  r[0][1] = 'X';
+  r[0][0]++;
+  printf("%s\n", w);
+  int m[2];
+  int* q[2];
+  q[1] = m;
+  q[1][0] = 5;
+  q[1][1] = q[1][0] * 2;
+  q[1][1]++;
+  printf("%d %d\n", m[0], m[1]);
+  return 0;
+}
+===
+abc
+bXc
+5 11
+
+## call result index
+char* w(int i) { return i ? "one" : "zero"; }
+int main() {
+  printf("%c%c%c\n", w(1)[0], w(0)[3], *w(1));
+  return 0;
+}
+===
+ooo
+
+## compound with a call that changes the target
+int total = 0;
+int a[3];
+float f = 1.0f;
+char* names = "x";
+int add(int n) {
+  if (n == 0) return 0;
+  total += n;
+  total += add(n - 1);
+  return n;
+}
+int bump(void) {
+  a[1] = 10;
+  return 1;
+}
+double grow(void) {
+  f = 100.0f;
+  return 0.5;
+}
+int i = 0;
+int step(void) {
+  i = 5;
+  return 2;
+}
+int main() {
+  add(4);
+  printf("%d\n", total);
+  a[1] = 3;
+  a[1] += bump();
+  printf("%d\n", a[1]);
+  a[1] = 3;
+  a[1] -= bump();
+  printf("%d\n", a[1]);
+  a[1] = 50;
+  a[1] /= bump() + 1;
+  printf("%d\n", a[1]);
+  f -= grow();
+  printf("%g\n", f);
+  i <<= step();
+  printf("%d\n", i);
+  i = 1;
+  i *= grow();
+  printf("%d\n", i);
+  int k = 0;
+  a[k++] = 7;
+  a[k++] += bump();
+  printf("%d %d %d\n", a[0], a[1], k);
+  int r = (total -= add(1));
+  printf("%d %d\n", r, total);
+  return 0;
+}
+===
+16
+11
+9
+5
+99.5
+20
+0
+7 11 2
+16 16
+
+## unsigned to real
+uint64 big = 18446744073709551615UL;
+int main() {
+  double d = big;
+  float f = big;
+  printf("%g %g %g %d %d\n", d, f, big * 0.5, big > 1.5, 1.0f - big < 0);
+  uint32 u = 4000000000u;
+  d = u;
+  f = u;
+  printf("%g %g %g\n", d, f, u * 0.5f);
+  printf("%d %d\n", 16777217 == 16777216.0f, 9007199254740993L == 9007199254740992.0);
+  return 0;
+}
+===
+1.84467e+19 1.84467e+19 9.22337e+18 1 1
+4e+09 4e+09 2e+09
+1 1
+
+## shift by a long count
+int main() {
+  int x = -129;
+  uint64 n = 3;
+  long m = 2;
+  printf("%d %d %d\n", x >> n, (x >> n) % 10, (x >> m) / 2);
+  uint32 u = 7;
+  uint64 w = (u - 9u) ^ n;
+  printf("%lu\n", w);
+  return 0;
+}
+===
+-17 -7 -16
+4294967293
+
+## byte given to an int parameter
+int f(int n) {
+  n = n * 300;
+  return n;
+}
+int g(int n) {
+  n += 1000;
+  n--;
+  return n;
+}
+int h(int n) {
+  int* p = &n;
+  *p = 70000;
+  return n;
+}
+int up(char c) {
+  c++;
+  return c;
+}
+int main() {
+  byte b = 200;
+  uint16 w = 60000;
+  char c = 'a';
+  printf("%d %d %d %d %d %d\n", f(b), g(b), h(b), g(w), f(c), up('a'));
+  return 0;
+}
+===
+60000 1199 70000 60999 29100 98
+

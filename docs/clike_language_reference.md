@@ -19,11 +19,12 @@ The following are reserved keywords and cannot be used as identifiers:
 
 * `int`, `long`, `void`, `float`, `double`
 * the combinations `long double`, `long long`
-* `str`, `text`, `mstream`, `char`, `byte`
+* `str`, `string`, `text`, `mstream`, `char`, `byte`, `word`, `uint8`, `uint16`, `uint32`, `uint64`
+* `task`, `channel`
 * `if`, `else`, `while`, `for`, `do`, `switch`, `case`, `default`
-* `struct`, `enum`, `const`
+* `struct`, `enum`, `const`, `sizeof`
 * `break`, `continue`, `return`
-* `import`
+* `import`, `spawn`, `join`
 
 #### **Identifiers**
 
@@ -31,11 +32,10 @@ Identifiers are used for the names of variables, functions, and user-defined typ
 
 #### **Literals**
 
-* **Integer Literals:** Can be decimal (e.g., `123`) or hexadecimal (e.g., `0x7B`).
-  Unsuffixed integer literals are interpreted as 64-bit signed values.
-* **Floating-Point Literals:** Written with a decimal point (e.g., `3.14`).
-* **Character Literals:** Enclosed in single quotes (e.g., `'a'`). They support standard C-style escape sequences (`\n`, `\r`, `\t`, `\\`, `\'`).
-* **String Literals:** Enclosed in double quotes (e.g., `"hello"`). They support the same escape sequences, with `\"` for a double quote (e.g., `"say \"hi\""`).
+* **Integer Literals:** Decimal (`123`), hexadecimal (`0x7B`) or, with a leading `0`, octal (`0173`). A literal is an `int` when it fits and a `long` otherwise. The suffix `l` or `ll` makes it a `long`, and `u` a `uint32`, or a `uint64` when it needs one.
+* **Floating-Point Literals:** Written with a decimal point or an exponent (`3.14`, `.5`, `2e-3`). They are `double`; the suffix `f` makes a `float` and `l` a `long double`.
+* **Character Literals:** One character of one byte in single quotes (e.g., `'a'`), with C's escape sequences: `\n`, `\r`, `\t`, `\a`, `\b`, `\f`, `\v`, `\e`, `\\`, `\'`, `\"`, `\0` and other octal codes, and `\x41`.
+* **String Literals:** Enclosed in double quotes (e.g., `"hello"`). They support the same escape sequences, and `\u20ac` and `\U0001f600` for a character by its Unicode number. Literals that follow each other are joined. Unlike in C, a string may run over several lines, and the line ends belong to it.
 
 ### **Data Types**
 
@@ -48,9 +48,12 @@ The language supports a variety of built-in data types:
 | `float` | `TYPE_FLOAT` | 32-bit floating-point number. |
 | `double` | `TYPE_DOUBLE` | 64-bit floating-point number. |
 | `long double` | `TYPE_LONG_DOUBLE` | Extended precision floating-point number. |
-| `char` | `TYPE_CHAR` | Unicode code point. |
-| `byte` | `TYPE_BYTE` | 8-bit unsigned integer. |
-| `str` | `TYPE_STRING` | Dynamic-length string. |
+| `char` | `TYPE_CHAR` | One byte, 0 to 255: `char` is unsigned. Put a character outside that range in an `int` or a `str`. |
+| `byte`, `uint8` | `TYPE_BYTE`, `TYPE_UINT8` | 8-bit unsigned integer. |
+| `word`, `uint16` | `TYPE_WORD`, `TYPE_UINT16` | 16-bit unsigned integer. |
+| `uint32` | `TYPE_UINT32` | 32-bit unsigned integer. |
+| `uint64` | `TYPE_UINT64` | 64-bit unsigned integer. |
+| `str`, `string` | `TYPE_UNICODE_STRING` | Dynamic-length string. |
 | `text` | `TYPE_FILE` | File handle for text I/O. |
 | `mstream` | `TYPE_MEMORYSTREAM` | In-memory byte stream. |
 | `void` | `TYPE_VOID` | Absence of value (used for procedures). |
@@ -74,17 +77,30 @@ float y = 3.14;
 str name = "world";
 ```
 
+A variable without an initial value starts as 0, an empty string or `NULL`, and so does each element of an array and each field of a struct.
+
 #### **Constant Declarations**
 
-Constants can be declared using the `const` keyword. Their values must be known at compile time.
+`const` declares a variable that keeps its first value. A `const` integer whose value is known at compile time can be an array's size or a `case` label.
 
 ```c
 const int MAX_SIZE = 100;
+int table[MAX_SIZE];
+```
+
+#### **Arrays**
+
+An array's size is known at compile time, and its elements count from 0. An index outside the array is a run-time error. An array has no initialiser list: assign its elements one by one. An array of `char` can start with a string.
+
+```c
+int grid[2][3];
+char name[16] = "world";
+char tag[] = "abc"; // 4 characters, with the 0 at the end
 ```
 
 ### **Expressions and Operators**
 
-The language supports a standard set of operators with C-like precedence.
+The language has C's operators, with C's precedence and results.
 
 | Precedence | Operator | Associativity |
 | :--- | :--- | :--- |
@@ -101,7 +117,14 @@ The language supports a standard set of operators with C-like precedence.
 | 11 | `&&` | Left-to-right |
 | 12 | `||` | Left-to-right |
 | 13 | `?:` | Right-to-left |
-| 14 | `=` `+=` `-=` `*=` `/=` `%=` `&=` `|=` `<<=` `>>=` | Right-to-left |
+| 14 | `=` `+=` `-=` `*=` `/=` `%=` `&=` `^=` `|=` `<<=` `>>=` | Right-to-left |
+
+* An assignment is an expression with the value it stored. `i++` gives the value before the step and `++i` the one after it.
+* Integers narrower than `int` are computed as `int`. With a `uint32`, `uint64` or `long` in the operation, the result has C's type for the pair. `/` between integers drops the fraction, and dividing by 0 is a run-time error, also for reals.
+* A value is cut to its variable's type when it is stored: `int a = 2147483647; a = a + 1;` gives -2147483648. The result of an `int` operation that is not stored keeps more than 32 bits (C leaves this overflow undefined).
+* A real is not stored in an integer variable without a cast: write `int n = (int)x;`, which drops the fraction.
+* `+` also joins strings, and a string with a number, which becomes text. `==` and `<` compare the text of two `str` values, but the addresses of two `char*`: use `strcmp` there.
+* `sizeof` gives a type's or an expression's size in bytes, as in C.
 
 ### **Statements**
 
@@ -143,6 +166,7 @@ The language supports a standard set of operators with C-like precedence.
         // ...
     }
     ```
+  As in C, a case without a `break` runs on into the next one, several labels can share statements, and `default` can stand anywhere. (Before version 2026-12-26-1 each case ended by itself.) `break` leaves the `switch`; `continue` goes on with the loop around it. A `switch` can also be on a `str`, with strings as its labels.
 * **`break` and `continue`:** Used to alter the flow of loops and `switch` statements.
 * **`return`:** Returns a value from a function.
 
@@ -163,6 +187,22 @@ int add(int a, int b) {
   return a + b;
 }
 ```
+
+Arguments are passed by value, structs and strings included; an array is passed by its address. Functions can be called before the place where they are declared.
+
+A function's address is an `int`, and calling that `int` calls the function:
+
+```c
+int twice(int n) { return n * 2; }
+
+int main() {
+  int f = &twice;
+  printf("%d\n", f(4)); // 8
+  return 0;
+}
+```
+
+The program starts in `main`, which has no parameters: `paramcount()` and `paramstr(i)` give the program's arguments. What an `int main()` returns is the program's exit status.
 
 ### **Structs**
 
@@ -197,10 +237,32 @@ int* p = &x;
 *p = 20; // x is now 20
 ```
 
+A pointer into an array can be moved and compared as in C: `p + 1`, `p++`, `q - p`, `p < q` and `p[i]`. It may not point before the array's first element. `new(&p)` gives `p` a new struct or value to point to, and `dispose(&p)` frees it.
+
+A `char*` points into a `char` array or a string, and `*p`, `p[i]` and `p++` read its bytes up to the 0 at the end:
+
+```c
+int count(char* s, char c) {
+  int n = 0;
+  while (*s) {
+    if (*s++ == c) n++;
+  }
+  return n;
+}
+```
+
+A `str` is not an array: its characters count from 1 (`s[1]`), and they have no address.
+
 ### **Preprocessor Directives**
 
-* **`#import`:** Includes another source file.
+* **`#import "file"`**, also written `import "file";`: uses the functions, structs and global variables of another source file. The file is found beside the one that imports it, or in the library folders. A file that is imported more than once is loaded once, and two files can import each other.
+* **`#include "file"`:** puts the file's text in place of the line. `#include <file>` is accepted and ignored, so a C program's standard headers can stay.
 * **`#ifdef`, `#ifndef`, `#else`, `#elif`, `#endif`:** For conditional compilation based on whether a symbol is defined.
+* **`#define NAME`:** defines a symbol for `#ifdef`, such as the guard of an included file. It cannot give the symbol a value.
+
+### **What C has and CLike does not**
+
+The compiler refuses each of these with a message that names it: `enum`, `typedef`, `union`, `static`, `goto`, `#define` with a value and `#if`, initialiser lists (`{1, 2, 3}`), the comma operator, pointers to pointers, C's function pointer types, `short`, `signed` and `unsigned` (see the `uint` types) and functions with `...`. C's library is not there either; the built-in functions below take its place, with `printf`, `fprintf`, `strcmp`, `strlen` and `exit` among them.
 
 ### **Threading and Synchronization**
 

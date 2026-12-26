@@ -6,22 +6,88 @@
 
 ASTNodeClike *newASTNodeClike(ASTNodeTypeClike type, ClikeToken token) {
     ASTNodeClike *node = (ASTNodeClike*)calloc(1, sizeof(ASTNodeClike));
-    if (!node) return NULL;
+    if (!node) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
+    }
     node->type = type;
     node->token = token;
     node->var_type = TYPE_UNKNOWN;
-    node->is_array = 0;
-    node->array_size = 0;
-    node->array_dims = NULL;
-    node->array_dim_exprs = NULL;
-    node->dim_count = 0;
-    node->element_type = TYPE_UNKNOWN;
-    node->is_const = 0;
-    node->left = node->right = node->third = NULL;
-    node->children = NULL;
-    node->child_count = 0;
-    node->parent = NULL;
+    node->ctype.base = TYPE_UNKNOWN;
     return node;
+}
+
+ClikeType clikeScalar(VarType base) {
+    ClikeType type;
+    memset(&type, 0, sizeof(type));
+    type.base = base;
+    return type;
+}
+
+ClikeType clikePointerTo(ClikeType target) {
+    target.whole = target.dims > 0;
+    if (!target.whole) target.pointer = true;
+    return target;
+}
+
+VarType clikeTypeVar(const ClikeType *type) {
+    if (type->whole) return TYPE_POINTER;
+    if (type->dims > 0) return TYPE_ARRAY;
+    return type->pointer ? TYPE_POINTER : type->base;
+}
+
+bool clikeSameType(const ClikeType *a, const ClikeType *b) {
+    if (a->base != b->base || a->record != b->record || a->pointer != b->pointer || a->whole != b->whole ||
+        a->dims != b->dims) {
+        return false;
+    }
+    for (int i = 0; i < a->dims; i++) {
+        if (a->dim[i] != b->dim[i]) return false;
+    }
+    return true;
+}
+
+void clikeSetType(ASTNodeClike *node, ClikeType type) {
+    if (!node) return;
+    node->ctype = type;
+    node->var_type = clikeTypeVar(&type);
+}
+
+static const char *baseTypeName(const ClikeType *type) {
+    switch (type->base) {
+        case TYPE_INT32: return "int";
+        case TYPE_INT64: return "long";
+        case TYPE_FLOAT: return "float";
+        case TYPE_DOUBLE: return "double";
+        case TYPE_LONG_DOUBLE: return "long double";
+        case TYPE_CHAR: return "char";
+        case TYPE_BYTE: return "byte";
+        case TYPE_WORD: return "word";
+        case TYPE_UINT8: return "uint8";
+        case TYPE_UINT16: return "uint16";
+        case TYPE_UINT32: return "uint32";
+        case TYPE_UINT64: return "uint64";
+        case TYPE_VOID: return "void";
+        case TYPE_FILE: return "text";
+        case TYPE_MEMORYSTREAM: return "mstream";
+        case TYPE_STRING:
+        case TYPE_UNICODE_STRING: return "str";
+        case TYPE_NIL: return "NULL";
+        default: return varTypeToString(type->base);
+    }
+}
+
+const char *clikeTypeName(const ClikeType *type, char *buffer, size_t size) {
+    int used = type->base == TYPE_RECORD && type->record
+        ? snprintf(buffer, size, "struct %s", type->record->name)
+        : snprintf(buffer, size, "%s", baseTypeName(type));
+    if (type->pointer) used += snprintf(buffer + used, used < (int)size ? size - (size_t)used : 0, "*");
+    if (type->whole) used += snprintf(buffer + used, used < (int)size ? size - (size_t)used : 0, " (*)");
+    for (int i = 0; i < type->dims && used < (int)size; i++) {
+        if (type->dim[i] > 0) used += snprintf(buffer + used, size - (size_t)used, "[%d]", type->dim[i]);
+        else used += snprintf(buffer + used, size - (size_t)used, "[]");
+    }
+    return buffer;
 }
 
 ASTNodeClike *newThreadSpawnClike(ASTNodeClike *call) {
@@ -38,10 +104,16 @@ ASTNodeClike *newThreadJoinClike(ASTNodeClike *expr) {
 
 void addChildClike(ASTNodeClike *parent, ASTNodeClike *child) {
     if (!parent || !child) return;
-    ASTNodeClike **new_children = (ASTNodeClike**)realloc(
-        parent->children, sizeof(ASTNodeClike*) * (parent->child_count + 1));
-    if (!new_children) return; // allocation failed, leave structure unchanged
-    parent->children = new_children;
+    if (parent->child_count == parent->child_capacity) {
+        int capacity = parent->child_capacity ? parent->child_capacity * 2 : 4;
+        ASTNodeClike **grown = (ASTNodeClike**)realloc(parent->children, sizeof(ASTNodeClike*) * (size_t)capacity);
+        if (!grown) {
+            fprintf(stderr, "Out of memory\n");
+            exit(EXIT_FAILURE);
+        }
+        parent->children = grown;
+        parent->child_capacity = capacity;
+    }
     parent->children[parent->child_count++] = child;
     child->parent = parent;
 }
@@ -67,20 +139,23 @@ void setThirdClike(ASTNodeClike *parent, ASTNodeClike *child) {
 ASTNodeClike *cloneASTClike(ASTNodeClike *node) {
     if (!node) return NULL;
     ASTNodeClike *copy = newASTNodeClike(node->type, node->token);
-    if (!copy) return NULL;
     copy->var_type = node->var_type;
-    copy->is_array = node->is_array;
-    copy->array_size = node->array_size;
-    copy->dim_count = node->dim_count;
-    copy->element_type = node->element_type;
+    copy->ctype = node->ctype;
+    copy->decl = node->decl;
     copy->is_const = node->is_const;
-    if (node->dim_count > 0 && node->array_dims) {
-        copy->array_dims = (int*)malloc(sizeof(int) * node->dim_count);
-        memcpy(copy->array_dims, node->array_dims, sizeof(int) * node->dim_count);
+    copy->value_before = node->value_before;
+    copy->name_tag = node->name_tag;
+    copy->has_value = node->has_value;
+    copy->value = node->value;
+    if (node->text) {
+        copy->text = (char*)malloc((size_t)node->token.length + 1);
+        if (copy->text) memcpy(copy->text, node->text, (size_t)node->token.length + 1);
+        copy->token.lexeme = copy->text;
     }
     if (node->dim_count > 0 && node->array_dim_exprs) {
-        copy->array_dim_exprs = (ASTNodeClike**)malloc(sizeof(ASTNodeClike*) * node->dim_count);
-        for (int i = 0; i < node->dim_count; ++i) {
+        copy->array_dim_exprs = (ASTNodeClike**)calloc((size_t)node->dim_count, sizeof(ASTNodeClike*));
+        copy->dim_count = copy->array_dim_exprs ? node->dim_count : 0;
+        for (int i = 0; i < copy->dim_count; ++i) {
             copy->array_dim_exprs[i] = cloneASTClike(node->array_dim_exprs[i]);
             if (copy->array_dim_exprs[i]) copy->array_dim_exprs[i]->parent = copy;
         }
@@ -97,17 +172,17 @@ ASTNodeClike *cloneASTClike(ASTNodeClike *node) {
 void freeASTClike(ASTNodeClike *node) {
     if (!node) return;
     for (int i = 0; i < node->child_count; ++i) freeASTClike(node->children[i]);
-    if (node->left) freeASTClike(node->left);
-    if (node->right) freeASTClike(node->right);
-    if (node->third) freeASTClike(node->third);
+    freeASTClike(node->left);
+    freeASTClike(node->right);
+    freeASTClike(node->third);
     free(node->children);
-    free(node->array_dims);
     if (node->array_dim_exprs) {
         for (int i = 0; i < node->dim_count; ++i) {
             freeASTClike(node->array_dim_exprs[i]);
         }
         free(node->array_dim_exprs);
     }
+    free(node->text);
     free(node);
 }
 
@@ -126,7 +201,10 @@ static void escapeString(FILE *out, const char *str, int len) {
             case '\n': fputs("\\n", out); break;
             case '\r': fputs("\\r", out); break;
             case '\t': fputs("\\t", out); break;
-            default: fputc(c, out); break;
+            default:
+                if ((unsigned char)c < 0x20) fprintf(out, "\\u%04x", (unsigned char)c);
+                else fputc(c, out);
+                break;
         }
     }
 }
@@ -172,6 +250,7 @@ static const char* nodeTypeToPascalString(ASTNodeTypeClike type) {
         case TCAST_STRUCT_DECL:   return "RECORD_TYPE";
         case TCAST_THREAD_SPAWN:  return "THREAD_SPAWN";
         case TCAST_THREAD_JOIN:   return "THREAD_JOIN";
+        case TCAST_CAST:          return "UNARY_OP";
         default:                  return "UNKNOWN_AST_TYPE";
     }
 }
@@ -317,14 +396,14 @@ static void dumpASTClikeJSONRecursive(ASTNodeClike *node, FILE *out, int level) 
         fputs(",\n", out);
         indent(out, level + 2);
         fputs("\"children\": [\n", out);
+        bool first = true;
         for (int i = 0; i < node->child_count; ++i) {
+            if (node->children[i]->type == TCAST_IMPORT) continue; // The loader has nothing for it
+            if (!first) fputs(",\n", out);
+            first = false;
             dumpASTClikeJSONRecursive(node->children[i], out, level + 4);
-            if (i < node->child_count - 1) {
-                fputs(",\n", out);
-            } else {
-                fputc('\n', out);
-            }
         }
+        fputc('\n', out);
         indent(out, level + 2);
         fputs("]", out);
     }
@@ -394,6 +473,8 @@ const char *clikeNodeTypeToString(ASTNodeTypeClike type) {
         case TCAST_STRUCT_DECL: return "STRUCT_DECL";
         case TCAST_THREAD_SPAWN: return "THREAD_SPAWN";
         case TCAST_THREAD_JOIN: return "THREAD_JOIN";
+        case TCAST_CAST: return "CAST";
+        case TCAST_IMPORT: return "IMPORT";
     }
     return "?";
 }

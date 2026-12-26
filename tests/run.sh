@@ -686,6 +686,34 @@ EOF
     return 1
 }
 
+# A cached program is compiled again when a file it includes or imports has changed.
+clike_cache_changed_file_test() {
+    local src_dir line out
+    src_dir=$(mktemp -d)
+    local issues=()
+    for line in '#include "part.cl"' '#import "part.cl"' 'import "part.cl";'; do
+        rm -rf "$src_dir"/*
+        printf 'int part() { return 1; }\n' > "$src_dir/part.cl"
+        printf '%s\nint main() { printf("%%d\\n", part()); return 0; }\n' "$line" > "$src_dir/main.cl"
+        shift_mtime "$src_dir/part.cl" -20
+        shift_mtime "$src_dir/main.cl" -20
+        out=$(cd "$src_dir" && HOME="$src_dir" "$CLIKE_BIN" main.cl 2>&1; HOME="$src_dir" "$CLIKE_BIN" main.cl 2>&1) || true
+        printf 'int part() { return 2; }\n' > "$src_dir/part.cl"
+        shift_mtime "$src_dir/part.cl" -10
+        out="$out $(cd "$src_dir" && HOME="$src_dir" "$CLIKE_BIN" main.cl 2>&1)" || true
+        out=$(printf '%s' "$out" | tr '\n' ' ')
+        if [ "$out" != "1 1 2" ]; then
+            issues+=("$line: expected 1 1 2, got $out")
+        fi
+    done
+    rm -rf "$src_dir"
+    if [ ${#issues[@]} -eq 0 ]; then
+        return 0
+    fi
+    printf '%s\n' "${issues[@]}"
+    return 1
+}
+
 clike_cache_binary_staleness_test() {
     local tmp_home src_dir
     tmp_home=$(mktemp -d)
@@ -811,6 +839,24 @@ for src in "$TESTS_DIR"/*.cl; do
     run_clike_fixture "$test_name"
 done
 shopt -u nullglob
+
+# Programs with what they write or how they are refused, one text file each. CLIKE_C_WAYS=vm,cache,native,build
+# runs them translated to C as well, which needs a C compiler and more time.
+for programs in c_programs c_files c_refused; do
+    description="The programs of $programs.txt behave as recorded"
+    if details=$(python3 "$TESTS_DIR/tools/c_programs.py" "$CLIKE_BIN" "$TESTS_DIR/$programs.txt" \
+                         --ways "${CLIKE_C_WAYS:-vm,cache}" 2>&1); then
+        harness_report PASS "clike_$programs" "$description"
+    else
+        harness_report FAIL "clike_$programs" "$description" "$details"
+    fi
+done
+
+if details=$(clike_cache_changed_file_test); then
+    harness_report PASS "clike_cache_changed_file" "A changed included or imported file is compiled again"
+else
+    harness_report FAIL "clike_cache_changed_file" "A changed included or imported file is compiled again" "$details"
+fi
 
 if details=$(clike_cache_reuse_test); then
     harness_report PASS "clike_cache_reuse" "Cache reuse surfaces bytecode reuse notice"

@@ -2,7 +2,9 @@
 
 #include "clike/errors.h"
 #include "clike/parser.h"
+#include "clike/preproc.h"
 #include "clike/semantics.h"
+#include "clike/translate.h"
 #include "core/globals.h"
 #include "ast/ast.h"
 #include "compiler/compiler.h"
@@ -33,8 +35,10 @@ void clikeResetSymbolState(void) {
 }
 
 void clikeInvalidateGlobalState(void) {
-    clikeResetParserState();
+    clikeFreeStructs();
+    clikeResetIncludedFiles();
     clikeResetSemanticsState();
+    clikeResetTranslateState();
     clikeResetSymbolState();
     clike_error_count = 0;
     clike_warning_count = 0;

@@ -1,16 +1,9 @@
 #include "clike/parser.h"
 #include "clike/errors.h"
-#include "clike/opt.h"
-#include "ast/ast.h"
-#include "core/type_registry.h"
-#include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-bool isValidUtf8Bytes(const char *text, size_t len);
-bool decodeUtf8Codepoint(const char *text, size_t len, uint32_t *out_codepoint, size_t *out_advance);
-size_t utf8CodepointCount(const char *text, size_t len);
 
 VarType clikeTokenTypeToVarType(ClikeTokenType t) {
     switch (t) {
@@ -37,1474 +30,903 @@ VarType clikeTokenTypeToVarType(ClikeTokenType t) {
     }
 }
 
-static VarType inferClikeStringLiteralType(const char *text, size_t len) {
-    if (!text) {
-        return TYPE_STRING;
-    }
-    if (len == 1) {
-        return TYPE_CHAR;
-    }
-    if (len == 0) {
-        return TYPE_STRING;
-    }
+// ---- Structs ----
 
-    uint32_t codepoint = 0;
-    size_t advance = 0;
-    if (decodeUtf8Codepoint(text, len, &codepoint, &advance) && advance == len) {
-        return TYPE_WIDECHAR;
+static PSCAL_THREAD_LOCAL ClikeStruct *clike_structs = NULL;
+
+ClikeStruct *clikeStructByName(const char *name, int length, bool create) {
+    for (ClikeStruct *s = clike_structs; s; s = s->next) {
+        if (strncmp(s->name, name, (size_t)length) == 0 && s->name[length] == '\0') return s;
     }
-    if (isValidUtf8Bytes(text, len) && utf8CodepointCount(text, len) < len) {
-        return TYPE_UNICODE_STRING;
+    if (!create) return NULL;
+    ClikeStruct *made = (ClikeStruct*)calloc(1, sizeof(ClikeStruct));
+    if (made) made->name = strndup(name, (size_t)length);
+    if (!made || !made->name) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
     }
-    return TYPE_STRING;
+    made->next = clike_structs;
+    clike_structs = made;
+    return made;
 }
 
-const char *clikeTokenTypeToTypeName(ClikeTokenType t) {
-    switch (t) {
-        case CLIKE_TOKEN_INT:    return "int";
-        case CLIKE_TOKEN_LONG:   return "long";
-        case CLIKE_TOKEN_LONG_LONG: return "long long";
-        case CLIKE_TOKEN_FLOAT:  return "float";
-        case CLIKE_TOKEN_DOUBLE: return "double";
-        case CLIKE_TOKEN_LONG_DOUBLE: return "long double";
-        case CLIKE_TOKEN_STR:    return "unicodestring";
-        case CLIKE_TOKEN_TEXT:   return "text";
-        case CLIKE_TOKEN_MSTREAM:return "mstream";
-        case CLIKE_TOKEN_TASK:   return "task";
-        case CLIKE_TOKEN_CHANNEL:return "channel";
-        case CLIKE_TOKEN_CHAR:   return "char";
-        case CLIKE_TOKEN_BYTE:   return "byte";
-        case CLIKE_TOKEN_WORD:   return "word";
-        case CLIKE_TOKEN_UINT8:  return "uint8";
-        case CLIKE_TOKEN_UINT16: return "uint16";
-        case CLIKE_TOKEN_UINT32: return "uint32";
-        case CLIKE_TOKEN_UINT64: return "uint64";
-        case CLIKE_TOKEN_VOID:   return "void";
-        default: return NULL;
+ClikeStruct *clikeStructList(void) {
+    return clike_structs;
+}
+
+struct AST *clikeLookupStruct(const char *name) {
+    ClikeStruct *found = name ? clikeStructByName(name, (int)strlen(name), false) : NULL;
+    return found ? found->record : NULL;
+}
+
+void clikeFreeStructs(void) {
+    while (clike_structs) {
+        ClikeStruct *next = clike_structs->next;
+        free(clike_structs->name);
+        free(clike_structs);
+        clike_structs = next;
     }
 }
 
-static VarType literalTokenToVarType(ClikeTokenType t) {
-    switch (t) {
-        case CLIKE_TOKEN_FLOAT_LITERAL: return TYPE_DOUBLE;
-        case CLIKE_TOKEN_CHAR_LITERAL:  return TYPE_CHAR;
-        default:                        return TYPE_INT32;
-    }
-}
+// ---- Tokens and errors ----
 
 static void advanceParser(ParserClike *p) {
+    const ClikeToken *passed = &p->current;
+    bool runs_on = passed->type == CLIKE_TOKEN_STRING && passed->length > 0 && memchr(passed->lexeme, '\n', (size_t)passed->length);
+    p->long_string = runs_on ? passed->line : 0;
     p->current = p->next;
-    p->next = clikeNextToken(&p->lexer);
+    if (!p->failed) p->next = clikeNextToken(&p->lexer);
 }
 
-static int matchToken(ParserClike *p, ClikeTokenType type) {
-    if (p->current.type == type) { advanceParser(p); return 1; }
-    return 0;
-}
-
-static void expectToken(ParserClike *p, ClikeTokenType type, const char *msg) {
-    if (!matchToken(p, type)) {
-        fprintf(stderr,
-                "Parse error at line %d, column %d: expected %s (%s), got '%.*s' (%s)\n",
-                p->current.line,
-                p->current.column,
-                msg,
-                clikeTokenTypeToString(type),
-                p->current.length,
-                p->current.lexeme,
-                clikeTokenTypeToString(p->current.type));
-        clike_error_count++;
-    }
-}
-
-static ClikeToken parseTypeToken(ParserClike *p) {
-    ClikeToken type_tok = p->current;
-    if (type_tok.type == CLIKE_TOKEN_LONG && p->next.type == CLIKE_TOKEN_LONG) {
-        advanceParser(p);
-        advanceParser(p);
-        type_tok.type = CLIKE_TOKEN_LONG_LONG;
-        type_tok.lexeme = "long long";
-        type_tok.length = 9;
-    } else if (type_tok.type == CLIKE_TOKEN_LONG && p->next.type == CLIKE_TOKEN_DOUBLE) {
-        advanceParser(p);
-        advanceParser(p);
-        type_tok.type = CLIKE_TOKEN_LONG_DOUBLE;
-        type_tok.lexeme = "long double";
-        type_tok.length = 11;
+// Prints the first syntax error and ends the parse: from here on there is only the end of the file,
+// which every loop below stops at. What follows a syntax error would mostly be about the error.
+static void syntaxErrorAt(ParserClike *p, ClikeToken at, const char *format, ...) {
+    if (p->failed) return;
+    p->failed = true;
+    clike_error_count++;
+    if (p->current.type == CLIKE_TOKEN_UNKNOWN && p->current.error) {
+        fprintf(stderr, "Parse error at line %d, column %d: %s", p->current.line, p->current.column,
+                p->current.error);
+        if (strncmp(p->current.error, "unexpected character", 20) == 0) {
+            fprintf(stderr, " '%.*s'", p->current.length, p->current.lexeme);
+        }
     } else {
-        advanceParser(p);
+        fprintf(stderr, "Parse error at line %d, column %d: ", at.line, at.column);
+        va_list args;
+        va_start(args, format);
+        vfprintf(stderr, format, args);
+        va_end(args);
     }
-    return type_tok;
+    if (p->long_string) fprintf(stderr, " (the string that starts on line %d runs on over the line end)", p->long_string);
+    fputc('\n', stderr);
+    p->current.type = CLIKE_TOKEN_EOF;
+    p->current.length = 0;
+    p->current.error = NULL;
+    p->next = p->current;
 }
 
-static int isTypeToken(ClikeTokenType t);
-static ASTNodeClike* funDeclaration(ParserClike *p, ClikeToken type_token, ClikeToken ident, int isPointer);
-static ASTNodeClike* structDeclaration(ParserClike *p, ClikeToken nameTok);
-static ASTNodeClike* varDeclarationNoSemi(ParserClike *p, ClikeToken type_token, ClikeToken ident, int isPointer);
-static ASTNodeClike* structVarDeclarationNoSemi(ParserClike *p, ClikeToken nameTok, ClikeToken ident, int isPointer);
-static ASTNodeClike* structFunDeclaration(ParserClike *p, ClikeToken nameTok, ClikeToken ident, int isPointer);
-static ASTNodeClike* params(ParserClike *p);
-static ASTNodeClike* param(ParserClike *p);
-static ASTNodeClike* compoundStmt(ParserClike *p);
-static ASTNodeClike* statement(ParserClike *p);
-static ASTNodeClike* expression(ParserClike *p);
-static ASTNodeClike* assignment(ParserClike *p);
-static ASTNodeClike* conditional(ParserClike *p);
-static ASTNodeClike* logicalOr(ParserClike *p);
-static ASTNodeClike* logicalAnd(ParserClike *p);
-static ASTNodeClike* bitwiseOr(ParserClike *p);
-static ASTNodeClike* bitwiseXor(ParserClike *p);
-static ASTNodeClike* bitwiseAnd(ParserClike *p);
-static ASTNodeClike* equality(ParserClike *p);
-static ASTNodeClike* relational(ParserClike *p);
-static ASTNodeClike* shift(ParserClike *p);
-static ASTNodeClike* additive(ParserClike *p);
-static ASTNodeClike* term(ParserClike *p);
-static ASTNodeClike* unary(ParserClike *p);
-static ASTNodeClike* factor(ParserClike *p);
-static ASTNodeClike* postfix(ParserClike *p, ASTNodeClike *node);
-static ASTNodeClike* call(ParserClike *p, ClikeToken ident);
-static ASTNodeClike* expressionStatement(ParserClike *p);
-static ASTNodeClike* ifStatement(ParserClike *p);
-static ASTNodeClike* whileStatement(ParserClike *p);
-static ASTNodeClike* forStatement(ParserClike *p);
-static ASTNodeClike* doWhileStatement(ParserClike *p);
-static ASTNodeClike* breakStatement(ParserClike *p);
-static ASTNodeClike* continueStatement(ParserClike *p);
-static ASTNodeClike* returnStatement(ParserClike *p);
-static ASTNodeClike* switchStatement(ParserClike *p);
-ASTNodeClike* clikeSpawnStatement(ParserClike *p);
-ASTNodeClike* clikeJoinStatement(ParserClike *p);
-static ClikeToken parseStringLiteral(ParserClike *p);
-
-PSCAL_THREAD_LOCAL char **clike_imports = NULL;
-PSCAL_THREAD_LOCAL int clike_import_count = 0;
-static PSCAL_THREAD_LOCAL int clike_import_capacity = 0;
-
-typedef struct {
-    char *name;
-    AST *ast; // core AST representing struct layout
-} ClikeStructDef;
-
-static PSCAL_THREAD_LOCAL ClikeStructDef *clike_structs = NULL;
-static PSCAL_THREAD_LOCAL int clike_struct_count = 0;
-static PSCAL_THREAD_LOCAL int clike_struct_capacity = 0;
-
-typedef struct { char *name; long long value; } ConstEntry;
-static PSCAL_THREAD_LOCAL ConstEntry const_table[256];
-static PSCAL_THREAD_LOCAL int const_count = 0;
-
-static char* copyName(const char *s, size_t len) {
-    char *out = (char*)malloc(len + 1);
-    memcpy(out, s, len);
-    out[len] = '\0';
-    return out;
+// What the current token is, for a message.
+static const char *foundText(const ParserClike *p, char *buffer, size_t size) {
+    if (p->current.type == CLIKE_TOKEN_EOF) snprintf(buffer, size, "the end of the file");
+    else if (p->current.type == CLIKE_TOKEN_STRING) snprintf(buffer, size, "a string");
+    else if (p->current.type == CLIKE_TOKEN_CHAR_LITERAL) snprintf(buffer, size, "'%.*s'", p->current.length, p->current.lexeme);
+    else snprintf(buffer, size, "'%.*s'", p->current.length, p->current.lexeme);
+    return buffer;
 }
 
-static void addConst(const char *name, size_t len, long long value) {
-    if (const_count >= 256) return;
-    const_table[const_count].name = copyName(name, len);
-    const_table[const_count].value = value;
-    const_count++;
+static bool check(const ParserClike *p, ClikeTokenType type) {
+    return p->current.type == type;
 }
 
-// Parse one or more adjacent string literals, concatenating their contents.
-static ClikeToken parseStringLiteral(ParserClike *p) {
-    ClikeToken str = p->current;
-    if (str.type != CLIKE_TOKEN_STRING) {
-        expectToken(p, CLIKE_TOKEN_STRING, "string literal");
-        return str;
-    }
+static bool matchToken(ParserClike *p, ClikeTokenType type) {
+    if (p->current.type != type) return false;
     advanceParser(p);
-    if (p->current.type != CLIKE_TOKEN_STRING) return str;
-    size_t total = str.length;
-    char *buf = copyName(str.lexeme, str.length);
-    while (p->current.type == CLIKE_TOKEN_STRING) {
-        char *newbuf = (char*)realloc(buf, total + p->current.length + 1);
-        if (!newbuf) break;
-        buf = newbuf;
-        memcpy(buf + total, p->current.lexeme, p->current.length);
-        total += p->current.length;
-        buf[total] = '\0';
-        advanceParser(p);
+    return true;
+}
+
+static void expected(ParserClike *p, const char *what) {
+    char found[128];
+    syntaxErrorAt(p, p->current, "expected %s, found %s", what, foundText(p, found, sizeof(found)));
+}
+
+static void expectToken(ParserClike *p, ClikeTokenType type) {
+    if (matchToken(p, type)) return;
+    if (check(p, CLIKE_TOKEN_COMMA) && (type == CLIKE_TOKEN_SEMICOLON || type == CLIKE_TOKEN_RPAREN)) {
+        syntaxErrorAt(p, p->current, "the comma operator is not supported; use separate statements");
+        return;
     }
-    str.lexeme = buf;
-    str.length = (int)total;
-    return str;
+    char what[16];
+    snprintf(what, sizeof(what), "'%s'", clikeTokenTypeToString(type));
+    expected(p, what);
 }
 
-static int getConst(const char *name, size_t len, long long *out) {
-    for (int i = 0; i < const_count; ++i) {
-        if (strncmp(const_table[i].name, name, len) == 0 && const_table[i].name[len] == '\0') {
-            if (out) *out = const_table[i].value;
-            return 1;
-        }
-    }
-    return 0;
+static ClikeToken expectName(ParserClike *p, const char *what) {
+    ClikeToken name = p->current;
+    if (!matchToken(p, CLIKE_TOKEN_IDENTIFIER)) expected(p, what);
+    return name;
 }
 
-static void freeConstTable(void) {
-    for (int i = 0; i < const_count; ++i) free(const_table[i].name);
-    const_count = 0;
+static bool tokenIs(const ClikeToken *t, const char *word) {
+    return (int)strlen(word) == t->length && strncmp(t->lexeme, word, (size_t)t->length) == 0;
 }
 
-static inline int isIntlikeTypeLocal(VarType t) {
-    switch (t) {
-        case TYPE_WORD:
-        case TYPE_BYTE:
-        case TYPE_INT8:
-        case TYPE_UINT8:
-        case TYPE_INT16:
-        case TYPE_UINT16:
-        case TYPE_INT32:
-        case TYPE_UINT32:
-        case TYPE_INT64:
-        case TYPE_UINT64:
-        case TYPE_BOOLEAN:
-            return 1;
-        default:
-            return 0;
-    }
+// ---- Types ----
+
+static bool isTypeWord(ClikeTokenType t) {
+    return clikeTokenTypeToVarType(t) != TYPE_UNKNOWN || t == CLIKE_TOKEN_STRUCT;
 }
 
-static long long evalConstExpr(ASTNodeClike* node, int *ok) {
-    if (!node) { *ok = 0; return 0; }
-    switch (node->type) {
-        case TCAST_NUMBER:
-            if (isIntlikeTypeLocal(node->var_type)) { *ok = 1; return node->token.int_val; }
-            *ok = 0; return 0;
-        case TCAST_IDENTIFIER: {
-            long long val;
-            if (getConst(node->token.lexeme, node->token.length, &val)) { *ok = 1; return val; }
-            *ok = 0; return 0;
-        }
-        case TCAST_BINOP: {
-            long long lv = evalConstExpr(node->left, ok);
-            if (!*ok) return 0;
-            long long rv = evalConstExpr(node->right, ok);
-            if (!*ok) return 0;
-            switch (node->token.type) {
-                case CLIKE_TOKEN_PLUS:  return lv + rv;
-                case CLIKE_TOKEN_MINUS: return lv - rv;
-                case CLIKE_TOKEN_STAR:  return lv * rv;
-                case CLIKE_TOKEN_SLASH: if (rv != 0) return lv / rv; else { *ok = 0; return 0; }
-                default: *ok = 0; return 0;
-            }
-        }
-        case TCAST_UNOP: {
-            long long v = evalConstExpr(node->left, ok);
-            if (!*ok) return 0;
-            switch (node->token.type) {
-                case CLIKE_TOKEN_MINUS: return -v;
-                case CLIKE_TOKEN_PLUS:  return v;
-                default: *ok = 0; return 0;
-            }
-        }
-        default:
-            *ok = 0; return 0;
-    }
+static bool startsType(ClikeTokenType t) {
+    return isTypeWord(t) || t == CLIKE_TOKEN_CONST;
 }
 
-AST* clikeLookupStruct(const char *name) {
-    for (int i = 0; i < clike_struct_count; ++i) {
-        if (strcmp(clike_structs[i].name, name) == 0) return clike_structs[i].ast;
+// C's words that CLike has no use for, and what to write instead. They are ordinary names to the lexer,
+// so a program may have a variable called `inline`; only what follows shows which one is meant.
+static const char *missingWordHint(const ClikeToken *t) {
+    static const struct { const char *word; const char *hint; } kWords[] = {
+        {"unsigned", "'unsigned' is not supported; the unsigned types are uint8, uint16, uint32 and uint64"},
+        {"signed", "'signed' is not supported"},
+        {"short", "'short' is not supported; use int"},
+        {"static", "'static' is not supported; use a global variable"},
+        {"extern", "'extern' is not supported; use import"},
+        {"typedef", "'typedef' is not supported; use the type's own name"},
+        {"union", "'union' is not supported; use a struct"},
+        {"goto", "'goto' is not supported; use a loop with break and continue"},
+        {"register", "'register' is not supported; leave it out"},
+        {"volatile", "'volatile' is not supported; leave it out"},
+        {"inline", "'inline' is not supported; leave it out"},
+        {"restrict", "'restrict' is not supported; leave it out"},
+        {"auto", "'auto' is not supported; use the variable's type"},
+        {"bool", "there is no type 'bool'; use int"},
+        {"_Bool", "there is no type '_Bool'; use int"},
+        {"size_t", "there is no type 'size_t'; use long"},
+        {"FILE", "there is no type 'FILE'; a file is a variable of type text"},
+    };
+    for (size_t i = 0; i < sizeof(kWords) / sizeof(kWords[0]); i++) {
+        if (tokenIs(t, kWords[i].word)) return kWords[i].hint;
     }
     return NULL;
 }
 
-void clikeRegisterStruct(const char *name, AST *ast) {
-    for (int i = 0; i < clike_struct_count; ++i) {
-        if (strcmp(clike_structs[i].name, name) == 0) {
-            clike_structs[i].ast = ast;
-            insertType(name, ast);
-            return;
+// A name where a declaration would have its type: `Foo x`, `unsigned int x`, `static int x`,
+// `Foo *x = ...`. Reports it and returns true.
+static bool refuseUnknownType(ParserClike *p) {
+    if (check(p, CLIKE_TOKEN_ENUM)) {
+        syntaxErrorAt(p, p->current, "'enum' is not supported; use const int variables");
+        return true;
+    }
+    if (!check(p, CLIKE_TOKEN_IDENTIFIER)) return false;
+    ClikeTokenType after = p->next.type;
+    bool declares = after == CLIKE_TOKEN_IDENTIFIER || startsType(after) || after == CLIKE_TOKEN_ENUM ||
+                    (after == CLIKE_TOKEN_LBRACE && missingWordHint(&p->current));
+    if (!declares && after == CLIKE_TOKEN_STAR) {
+        ClikeLexer ahead = p->lexer; // It is just past the '*'
+        ClikeToken name = clikeNextToken(&ahead);
+        ClikeToken then = clikeNextToken(&ahead);
+        declares = name.type == CLIKE_TOKEN_IDENTIFIER &&
+                   (then.type == CLIKE_TOKEN_EQUAL || then.type == CLIKE_TOKEN_SEMICOLON ||
+                    then.type == CLIKE_TOKEN_COMMA);
+    }
+    if (!declares) return false;
+    const char *hint = missingWordHint(&p->current);
+    if (hint) syntaxErrorAt(p, p->current, "%s", hint);
+    else syntaxErrorAt(p, p->current, "unknown type '%.*s'", p->current.length, p->current.lexeme);
+    return true;
+}
+
+typedef struct {
+    ClikeType type;
+    ClikeToken token;    // As written, for the tree dump
+    bool is_const;
+    bool defines_struct;
+} BaseType;
+
+static void structBody(ParserClike *p, ClikeStruct *record, ClikeToken name);
+
+static BaseType baseType(ParserClike *p) {
+    BaseType base;
+    memset(&base, 0, sizeof(base));
+    base.type = clikeScalar(TYPE_INT32);
+    while (matchToken(p, CLIKE_TOKEN_CONST)) base.is_const = true;
+    base.token = p->current;
+    ClikeTokenType word = p->current.type;
+    if (word == CLIKE_TOKEN_STRUCT) {
+        advanceParser(p);
+        if (check(p, CLIKE_TOKEN_LBRACE)) {
+            syntaxErrorAt(p, p->current, "a struct needs a name");
+            return base;
         }
+        ClikeToken name = expectName(p, "a struct name");
+        base.token = name;
+        base.type = clikeScalar(TYPE_RECORD);
+        base.type.record = clikeStructByName(name.lexeme, name.length, true);
+        if (check(p, CLIKE_TOKEN_LBRACE)) {
+            base.defines_struct = true;
+            structBody(p, base.type.record, name);
+        }
+    } else if (isTypeWord(word)) {
+        advanceParser(p);
+        base.type = clikeScalar(clikeTokenTypeToVarType(word));
+        if (word == CLIKE_TOKEN_LONG) {
+            if (matchToken(p, CLIKE_TOKEN_DOUBLE)) {
+                base.type.base = TYPE_LONG_DOUBLE;
+                base.token.type = CLIKE_TOKEN_LONG_DOUBLE;
+            } else {
+                if (matchToken(p, CLIKE_TOKEN_LONG)) base.token.type = CLIKE_TOKEN_LONG_LONG;
+                matchToken(p, CLIKE_TOKEN_INT);
+            }
+        }
+    } else if (!refuseUnknownType(p)) {
+        expected(p, "a type");
     }
-    if (clike_struct_count >= clike_struct_capacity) {
-        int new_cap = clike_struct_capacity ? clike_struct_capacity * 2 : 4;
-        ClikeStructDef *new_structs =
-            (ClikeStructDef*)realloc(clike_structs, sizeof(ClikeStructDef) * new_cap);
-        if (!new_structs) return;
-        clike_structs = new_structs;
-        clike_struct_capacity = new_cap;
-    }
-    clike_structs[clike_struct_count].name = strdup(name);
-    clike_structs[clike_struct_count].ast = ast;
-    clike_struct_count++;
-    insertType(name, ast);
+    while (matchToken(p, CLIKE_TOKEN_CONST)) base.is_const = true;
+    return base;
 }
 
-void clikeFreeStructs(void) {
-    for (int i = 0; i < clike_struct_count; ++i) free(clike_structs[i].name);
-    free(clike_structs);
-    clike_structs = NULL;
-    clike_struct_count = 0;
-    clike_struct_capacity = 0;
+static bool pointerStars(ParserClike *p, ClikeType *type, bool *is_const) {
+    if (!matchToken(p, CLIKE_TOKEN_STAR)) return false;
+    type->pointer = true;
+    type->const_target = *is_const;
+    *is_const = false;
+    while (matchToken(p, CLIKE_TOKEN_CONST)) *is_const = true;
+    if (check(p, CLIKE_TOKEN_STAR)) syntaxErrorAt(p, p->current, "a pointer to a pointer is not supported");
+    return true;
 }
 
-static Token* makeIdentToken(const char *s) {
-    Token *t = (Token*)calloc(1, sizeof(Token));
-    t->type = TOKEN_IDENTIFIER;
-    t->value = strdup(s);
-    t->length = t->value ? strlen(t->value) : 0;
-    t->line = 0;
-    t->column = 0;
-    t->is_char_code = false;
-    t->char_code_value = 0;
-    return t;
-}
+static ASTNodeClike* expression(ParserClike *p);
+static ASTNodeClike* conditional(ParserClike *p);
+static ASTNodeClike* unary(ParserClike *p);
 
-static char* clikeTokenToCString(ClikeToken t) {
-    char *s = (char*)malloc(t.length + 1);
-    memcpy(s, t.lexeme, t.length);
-    s[t.length] = '\0';
-    return s;
-}
-
-static AST* makeBuiltinTypeAST(ClikeToken t) {
-    const char *name = clikeTokenTypeToTypeName(t.type);
-    VarType vt = clikeTokenTypeToVarType(t.type);
-    if (!name) { name = "integer"; vt = TYPE_INT64; }
-    Token *tok = makeIdentToken(name);
-    AST *node = newASTNode(AST_VARIABLE, tok);
-    setTypeAST(node, vt);
+static ASTNodeClike *typeNameNode(const BaseType *base) {
+    ASTNodeClike *node = newASTNodeClike(TCAST_IDENTIFIER, base->token);
+    clikeSetType(node, clikeScalar(base->type.base));
     return node;
 }
 
-static void queueImportPath(ParserClike *p, ClikeToken tok) {
-    char *path = (char*)malloc(tok.length + 1);
-    if (!path) return;
-    memcpy(path, tok.lexeme, tok.length);
-    path[tok.length] = '\0';
-    for (int i = 0; i < clike_import_count; ++i) {
-        if (strcmp(clike_imports[i], path) == 0) {
-            free(path);
+// `*name[size]...`: one variable, field or parameter of the declaration that `base` starts.
+static ASTNodeClike *declarator(ParserClike *p, const BaseType *base, ASTNodeTypeClike kind) {
+    ClikeType type = base->type;
+    bool is_const = base->is_const;
+    pointerStars(p, &type, &is_const);
+    if (check(p, CLIKE_TOKEN_LPAREN)) {
+        syntaxErrorAt(p, p->current,
+                      "function pointer declarations are not supported; an int holds a function's address (int f; f = &name;)");
+    }
+    ClikeToken name = p->current;
+    if (kind == TCAST_PARAM && !check(p, CLIKE_TOKEN_IDENTIFIER)) {
+        name.lexeme = "";
+        name.length = 0;
+        name.type = CLIKE_TOKEN_IDENTIFIER;
+    } else {
+        name = expectName(p, "a name");
+    }
+    ASTNodeClike *node = newASTNodeClike(kind, name);
+    node->is_const = is_const;
+    while (matchToken(p, CLIKE_TOKEN_LBRACKET)) {
+        if (type.dims == CLIKE_MAX_DIMS) {
+            syntaxErrorAt(p, p->current, "an array has at most %d dimensions", CLIKE_MAX_DIMS);
+            break;
+        }
+        ASTNodeClike **grown = (ASTNodeClike**)realloc(node->array_dim_exprs,
+                                                       sizeof(ASTNodeClike*) * (size_t)(type.dims + 1));
+        if (!grown) break;
+        node->array_dim_exprs = grown;
+        ASTNodeClike *size = check(p, CLIKE_TOKEN_RBRACKET) ? NULL : conditional(p);
+        grown[type.dims++] = size;
+        node->dim_count = type.dims;
+        if (size) size->parent = node;
+        expectToken(p, CLIKE_TOKEN_RBRACKET);
+    }
+    clikeSetType(node, type);
+    if (kind == TCAST_PARAM) setLeftClike(node, typeNameNode(base));
+    else setRightClike(node, typeNameNode(base));
+    return node;
+}
+
+static void refuseInitialiserList(ParserClike *p) {
+    if (check(p, CLIKE_TOKEN_LBRACE)) {
+        syntaxErrorAt(p, p->current, "initialiser lists {...} are not supported; assign the elements one by one");
+    }
+}
+
+static void initialiser(ParserClike *p, ASTNodeClike *decl) {
+    if (!matchToken(p, CLIKE_TOKEN_EQUAL)) return;
+    refuseInitialiserList(p);
+    setLeftClike(decl, expression(p));
+}
+
+static void structBody(ParserClike *p, ClikeStruct *record, ClikeToken name) {
+    if (record->decl) {
+        syntaxErrorAt(p, name, "redefinition of struct '%s'", record->name);
+        return;
+    }
+    ASTNodeClike *node = newASTNodeClike(TCAST_STRUCT_DECL, name);
+    clikeSetType(node, clikeScalar(TYPE_RECORD));
+    node->ctype.record = record;
+    record->decl = node;
+    expectToken(p, CLIKE_TOKEN_LBRACE);
+    while (!check(p, CLIKE_TOKEN_RBRACE) && !check(p, CLIKE_TOKEN_EOF)) {
+        BaseType base = baseType(p);
+        if (base.defines_struct && matchToken(p, CLIKE_TOKEN_SEMICOLON)) continue;
+        do {
+            addChildClike(node, declarator(p, &base, TCAST_VAR_DECL));
+        } while (matchToken(p, CLIKE_TOKEN_COMMA));
+        if (check(p, CLIKE_TOKEN_EQUAL)) syntaxErrorAt(p, p->current, "a struct field cannot have an initial value");
+        expectToken(p, CLIKE_TOKEN_SEMICOLON);
+    }
+    expectToken(p, CLIKE_TOKEN_RBRACE);
+    addChildClike(p->program, node);
+}
+
+// ---- Expressions ----
+
+static ASTNodeClike *numberNode(ClikeToken token) {
+    ASTNodeClike *node = newASTNodeClike(TCAST_NUMBER, token);
+    clikeSetType(node, clikeScalar(token.type == CLIKE_TOKEN_CHAR_LITERAL ? TYPE_CHAR : token.number_type));
+    return node;
+}
+
+static ASTNodeClike *errorNode(ParserClike *p) {
+    ClikeToken token = p->current;
+    token.number_type = TYPE_INT32;
+    return numberNode(token);
+}
+
+// One string of all the adjacent string literals, their escapes turned into characters.
+static ASTNodeClike *stringNode(ParserClike *p) {
+    ASTNodeClike *node = newASTNodeClike(TCAST_STRING, p->current);
+    size_t used = 0;
+    if (!check(p, CLIKE_TOKEN_STRING)) {
+        expected(p, "a string");
+        return node;
+    }
+    while (check(p, CLIKE_TOKEN_STRING)) {
+        const char *from = p->current.lexeme;
+        int length = p->current.length;
+        // No escape stands for more bytes than it is written with.
+        char *grown = (char*)realloc(node->text, used + (size_t)length + 1);
+        if (!grown) break;
+        node->text = grown;
+        for (int i = 0; i < length;) {
+            if (from[i] != '\\') {
+                grown[used++] = from[i++];
+                continue;
+            }
+            char bytes[4];
+            int taken = 1;
+            int count = clikeReadEscape(from + i, length - i, bytes, &taken);
+            for (int k = 0; k < count; k++) grown[used++] = bytes[k];
+            i += taken;
+        }
+        grown[used] = '\0';
+        advanceParser(p);
+    }
+    node->token.lexeme = node->text ? node->text : "";
+    node->token.length = (int)used;
+    clikeSetType(node, clikeScalar(TYPE_UNICODE_STRING));
+    return node;
+}
+
+static ASTNodeClike *postfix(ParserClike *p, ASTNodeClike *node);
+
+static ASTNodeClike *callNode(ParserClike *p, ClikeToken name) {
+    ASTNodeClike *node = newASTNodeClike(TCAST_CALL, name);
+    expectToken(p, CLIKE_TOKEN_LPAREN);
+    if (!check(p, CLIKE_TOKEN_RPAREN)) {
+        do {
+            addChildClike(node, expression(p));
+        } while (matchToken(p, CLIKE_TOKEN_COMMA));
+    }
+    expectToken(p, CLIKE_TOKEN_RPAREN);
+    return node;
+}
+
+static ASTNodeClike *spawnNode(ParserClike *p) {
+    ClikeToken spawn = p->current;
+    expectToken(p, CLIKE_TOKEN_SPAWN);
+    ClikeToken name = expectName(p, "a function name after 'spawn'");
+    ASTNodeClike *node = newThreadSpawnClike(callNode(p, name));
+    node->token = spawn;
+    return node;
+}
+
+// One of C's words after a '(': (unsigned long)x, (size_t)x, (FILE*)p, sizeof(unsigned int)
+static bool refuseTypeInParens(ParserClike *p) {
+    const char *hint = check(p, CLIKE_TOKEN_IDENTIFIER) ? missingWordHint(&p->current) : NULL;
+    if (!hint) return false;
+    ClikeTokenType after = p->next.type;
+    bool is_type = after == CLIKE_TOKEN_IDENTIFIER || startsType(after);
+    if (after == CLIKE_TOKEN_STAR || after == CLIKE_TOKEN_RPAREN) {
+        ClikeLexer ahead = p->lexer; // It is just past that token
+        ClikeTokenType then = clikeNextToken(&ahead).type;
+        if (after == CLIKE_TOKEN_STAR) is_type = then == CLIKE_TOKEN_RPAREN;
+        else is_type = then == CLIKE_TOKEN_IDENTIFIER || then == CLIKE_TOKEN_NUMBER || then == CLIKE_TOKEN_FLOAT_LITERAL ||
+                       then == CLIKE_TOKEN_CHAR_LITERAL || then == CLIKE_TOKEN_LPAREN;
+    }
+    if (is_type) syntaxErrorAt(p, p->current, "%s", hint);
+    return is_type;
+}
+
+static ASTNodeClike *primary(ParserClike *p) {
+    ClikeToken token = p->current;
+    switch (token.type) {
+        case CLIKE_TOKEN_SPAWN:
+            return spawnNode(p);
+        case CLIKE_TOKEN_LPAREN: {
+            advanceParser(p);
+            if (refuseTypeInParens(p)) return errorNode(p);
+            ASTNodeClike *inner = expression(p);
+            expectToken(p, CLIKE_TOKEN_RPAREN);
+            return postfix(p, inner);
+        }
+        case CLIKE_TOKEN_NUMBER:
+        case CLIKE_TOKEN_FLOAT_LITERAL:
+        case CLIKE_TOKEN_CHAR_LITERAL:
+            advanceParser(p);
+            return numberNode(token);
+        case CLIKE_TOKEN_STRING:
+            return postfix(p, stringNode(p));
+        case CLIKE_TOKEN_IDENTIFIER:
+            advanceParser(p);
+            if (check(p, CLIKE_TOKEN_LPAREN)) return postfix(p, callNode(p, token));
+            return postfix(p, newASTNodeClike(TCAST_IDENTIFIER, token));
+        case CLIKE_TOKEN_LBRACE:
+            refuseInitialiserList(p);
+            return errorNode(p);
+        default:
+            expected(p, "an expression");
+            return errorNode(p);
+    }
+}
+
+// ++ and -- as the assignment they are: `x += 1`, whose value for the postfix form is the old x.
+static ASTNodeClike *stepNode(ClikeToken op, ASTNodeClike *target, bool value_before) {
+    ClikeToken one = op;
+    one.type = CLIKE_TOKEN_NUMBER;
+    one.lexeme = "1";
+    one.length = 1;
+    one.int_val = 1;
+    one.number_type = TYPE_INT32;
+    ASTNodeClike *node = newASTNodeClike(TCAST_ASSIGN, op);
+    setLeftClike(node, target);
+    setRightClike(node, numberNode(one));
+    node->value_before = value_before;
+    return node;
+}
+
+static ASTNodeClike *postfix(ParserClike *p, ASTNodeClike *node) {
+    while (1) {
+        ClikeToken op = p->current;
+        if (op.type == CLIKE_TOKEN_LBRACKET) {
+            // Consecutive brackets are one access: a[i][j]
+            ASTNodeClike *access = newASTNodeClike(TCAST_ARRAY_ACCESS, op);
+            setLeftClike(access, node);
+            while (matchToken(p, CLIKE_TOKEN_LBRACKET)) {
+                addChildClike(access, expression(p));
+                expectToken(p, CLIKE_TOKEN_RBRACKET);
+            }
+            node = access;
+        } else if (op.type == CLIKE_TOKEN_DOT || op.type == CLIKE_TOKEN_ARROW) {
+            advanceParser(p);
+            ASTNodeClike *member = newASTNodeClike(TCAST_MEMBER, op);
+            setLeftClike(member, node);
+            setRightClike(member, newASTNodeClike(TCAST_IDENTIFIER, expectName(p, "a field name")));
+            node = member;
+        } else if (op.type == CLIKE_TOKEN_PLUS_PLUS || op.type == CLIKE_TOKEN_MINUS_MINUS) {
+            advanceParser(p);
+            node = stepNode(op, node, true);
+        } else if (op.type == CLIKE_TOKEN_LPAREN) {
+            syntaxErrorAt(p, op, "only a function's name can be called");
+        } else {
+            return node;
+        }
+    }
+}
+
+// A type in parentheses, for a cast or sizeof; the node has no operand yet.
+static ASTNodeClike *typeInParens(ParserClike *p) {
+    ClikeToken open = p->current;
+    expectToken(p, CLIKE_TOKEN_LPAREN);
+    BaseType base = baseType(p);
+    bool is_const = base.is_const;
+    pointerStars(p, &base.type, &is_const);
+    ASTNodeClike *node = newASTNodeClike(TCAST_CAST, open);
+    clikeSetType(node, base.type);
+    if (check(p, CLIKE_TOKEN_LBRACKET) || check(p, CLIKE_TOKEN_LPAREN)) {
+        syntaxErrorAt(p, p->current, "only simple types and pointers to them can stand here");
+    }
+    expectToken(p, CLIKE_TOKEN_RPAREN);
+    return node;
+}
+
+static ASTNodeClike *unary(ParserClike *p) {
+    ClikeToken op = p->current;
+    ASTNodeTypeClike kind;
+    switch (op.type) {
+        case CLIKE_TOKEN_MINUS:
+        case CLIKE_TOKEN_PLUS:
+        case CLIKE_TOKEN_BANG:
+        case CLIKE_TOKEN_TILDE:
+            kind = TCAST_UNOP;
+            break;
+        case CLIKE_TOKEN_BIT_AND:
+            kind = TCAST_ADDR;
+            break;
+        case CLIKE_TOKEN_STAR:
+            kind = TCAST_DEREF;
+            break;
+        case CLIKE_TOKEN_PLUS_PLUS:
+        case CLIKE_TOKEN_MINUS_MINUS:
+            advanceParser(p);
+            return stepNode(op, unary(p), false);
+        case CLIKE_TOKEN_SIZEOF: {
+            advanceParser(p);
+            ASTNodeClike *node = newASTNodeClike(TCAST_SIZEOF, op);
+            bool type = check(p, CLIKE_TOKEN_LPAREN) && startsType(p->next.type);
+            setLeftClike(node, type ? typeInParens(p) : unary(p));
+            return node;
+        }
+        case CLIKE_TOKEN_LPAREN:
+            if (startsType(p->next.type)) {
+                ASTNodeClike *cast = typeInParens(p);
+                refuseInitialiserList(p);
+                setLeftClike(cast, unary(p));
+                return cast;
+            }
+            return primary(p);
+        default:
+            return primary(p);
+    }
+    advanceParser(p);
+    ASTNodeClike *node = newASTNodeClike(kind, op);
+    setLeftClike(node, unary(p));
+    return node;
+}
+
+static int precedenceOf(ClikeTokenType op) {
+    switch (op) {
+        case CLIKE_TOKEN_OR_OR: return 1;
+        case CLIKE_TOKEN_AND_AND: return 2;
+        case CLIKE_TOKEN_BIT_OR: return 3;
+        case CLIKE_TOKEN_BIT_XOR: return 4;
+        case CLIKE_TOKEN_BIT_AND: return 5;
+        case CLIKE_TOKEN_EQUAL_EQUAL:
+        case CLIKE_TOKEN_BANG_EQUAL: return 6;
+        case CLIKE_TOKEN_LESS:
+        case CLIKE_TOKEN_LESS_EQUAL:
+        case CLIKE_TOKEN_GREATER:
+        case CLIKE_TOKEN_GREATER_EQUAL: return 7;
+        case CLIKE_TOKEN_SHL:
+        case CLIKE_TOKEN_SHR: return 8;
+        case CLIKE_TOKEN_PLUS:
+        case CLIKE_TOKEN_MINUS: return 9;
+        case CLIKE_TOKEN_STAR:
+        case CLIKE_TOKEN_SLASH:
+        case CLIKE_TOKEN_PERCENT: return 10;
+        default: return 0;
+    }
+}
+
+static ASTNodeClike *binary(ParserClike *p, int least) {
+    ASTNodeClike *left = unary(p);
+    for (int precedence; (precedence = precedenceOf(p->current.type)) >= least && precedence > 0;) {
+        ASTNodeClike *node = newASTNodeClike(TCAST_BINOP, p->current);
+        advanceParser(p);
+        setLeftClike(node, left);
+        setRightClike(node, binary(p, precedence + 1));
+        left = node;
+    }
+    return left;
+}
+
+static ASTNodeClike *conditional(ParserClike *p) {
+    ASTNodeClike *condition = binary(p, 1);
+    if (!check(p, CLIKE_TOKEN_QUESTION)) return condition;
+    ASTNodeClike *node = newASTNodeClike(TCAST_TERNARY, p->current);
+    advanceParser(p);
+    setLeftClike(node, condition);
+    setRightClike(node, expression(p));
+    expectToken(p, CLIKE_TOKEN_COLON);
+    setThirdClike(node, conditional(p));
+    return node;
+}
+
+static bool isAssignment(ClikeTokenType op) {
+    switch (op) {
+        case CLIKE_TOKEN_EQUAL:
+        case CLIKE_TOKEN_PLUS_EQUAL:
+        case CLIKE_TOKEN_MINUS_EQUAL:
+        case CLIKE_TOKEN_STAR_EQUAL:
+        case CLIKE_TOKEN_SLASH_EQUAL:
+        case CLIKE_TOKEN_PERCENT_EQUAL:
+        case CLIKE_TOKEN_BIT_AND_EQUAL:
+        case CLIKE_TOKEN_BIT_OR_EQUAL:
+        case CLIKE_TOKEN_BIT_XOR_EQUAL:
+        case CLIKE_TOKEN_SHL_EQUAL:
+        case CLIKE_TOKEN_SHR_EQUAL:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static ASTNodeClike *expression(ParserClike *p) {
+    ASTNodeClike *left = conditional(p);
+    if (!isAssignment(p->current.type)) return left;
+    ASTNodeClike *node = newASTNodeClike(TCAST_ASSIGN, p->current);
+    advanceParser(p);
+    refuseInitialiserList(p);
+    setLeftClike(node, left);
+    setRightClike(node, expression(p));
+    return node;
+}
+
+// ---- Statements ----
+
+static ASTNodeClike *statement(ParserClike *p);
+
+// `int a, *b = &x;`, to the end of the declaration but not the ';'. The variables go into `into`.
+static void localDeclaration(ParserClike *p, ASTNodeClike *into) {
+    BaseType base = baseType(p);
+    if (base.defines_struct && check(p, CLIKE_TOKEN_SEMICOLON)) return;
+    do {
+        ASTNodeClike *decl = declarator(p, &base, TCAST_VAR_DECL);
+        if (check(p, CLIKE_TOKEN_LPAREN)) {
+            syntaxErrorAt(p, p->current, "a function can only be declared outside other functions");
+        }
+        initialiser(p, decl);
+        addChildClike(into, decl);
+    } while (matchToken(p, CLIKE_TOKEN_COMMA));
+}
+
+static void blockItem(ParserClike *p, ASTNodeClike *into) {
+    if (startsType(p->current.type) || refuseUnknownType(p)) {
+        localDeclaration(p, into);
+        expectToken(p, CLIKE_TOKEN_SEMICOLON);
+    } else {
+        addChildClike(into, statement(p));
+    }
+}
+
+static ASTNodeClike *block(ParserClike *p) {
+    ASTNodeClike *node = newASTNodeClike(TCAST_COMPOUND, p->current);
+    expectToken(p, CLIKE_TOKEN_LBRACE);
+    while (!check(p, CLIKE_TOKEN_RBRACE) && !check(p, CLIKE_TOKEN_EOF)) blockItem(p, node);
+    expectToken(p, CLIKE_TOKEN_RBRACE);
+    return node;
+}
+
+static ASTNodeClike *expressionStatement(ParserClike *p) {
+    ASTNodeClike *node = newASTNodeClike(TCAST_EXPR_STMT, p->current);
+    setLeftClike(node, expression(p));
+    return node;
+}
+
+// The expressions of a for's first or last part, which may be several with commas between them.
+static ASTNodeClike *expressionList(ParserClike *p) {
+    ASTNodeClike *first = expressionStatement(p);
+    if (!check(p, CLIKE_TOKEN_COMMA)) return first;
+    ASTNodeClike *list = newASTNodeClike(TCAST_COMPOUND, first->token);
+    addChildClike(list, first);
+    while (matchToken(p, CLIKE_TOKEN_COMMA)) addChildClike(list, expressionStatement(p));
+    return list;
+}
+
+static ASTNodeClike *condition(ParserClike *p) {
+    expectToken(p, CLIKE_TOKEN_LPAREN);
+    ASTNodeClike *node = expression(p);
+    expectToken(p, CLIKE_TOKEN_RPAREN);
+    return node;
+}
+
+static ASTNodeClike *forStatement(ParserClike *p) {
+    ASTNodeClike *node = newASTNodeClike(TCAST_FOR, p->current);
+    advanceParser(p);
+    expectToken(p, CLIKE_TOKEN_LPAREN);
+    if (startsType(p->current.type) || refuseUnknownType(p)) {
+        ASTNodeClike *variables = newASTNodeClike(TCAST_COMPOUND, p->current);
+        localDeclaration(p, variables);
+        setLeftClike(node, variables);
+    } else if (!check(p, CLIKE_TOKEN_SEMICOLON)) {
+        setLeftClike(node, expressionList(p));
+    }
+    expectToken(p, CLIKE_TOKEN_SEMICOLON);
+    if (!check(p, CLIKE_TOKEN_SEMICOLON)) setRightClike(node, expression(p));
+    expectToken(p, CLIKE_TOKEN_SEMICOLON);
+    if (!check(p, CLIKE_TOKEN_RPAREN)) setThirdClike(node, expressionList(p));
+    expectToken(p, CLIKE_TOKEN_RPAREN);
+    addChildClike(node, statement(p));
+    return node;
+}
+
+static ASTNodeClike *switchStatement(ParserClike *p) {
+    ASTNodeClike *node = newASTNodeClike(TCAST_SWITCH, p->current);
+    advanceParser(p);
+    setLeftClike(node, condition(p));
+    expectToken(p, CLIKE_TOKEN_LBRACE);
+    ASTNodeClike *branch = NULL;
+    while (!check(p, CLIKE_TOKEN_RBRACE) && !check(p, CLIKE_TOKEN_EOF)) {
+        ClikeToken token = p->current;
+        if (token.type == CLIKE_TOKEN_CASE || token.type == CLIKE_TOKEN_DEFAULT) {
+            branch = newASTNodeClike(TCAST_CASE, token);
+            advanceParser(p);
+            if (token.type == CLIKE_TOKEN_CASE) setLeftClike(branch, conditional(p));
+            expectToken(p, CLIKE_TOKEN_COLON);
+            addChildClike(node, branch);
+        } else if (branch) {
+            blockItem(p, branch);
+        } else {
+            expected(p, "'case' or 'default'");
+        }
+    }
+    expectToken(p, CLIKE_TOKEN_RBRACE);
+    return node;
+}
+
+static ASTNodeClike *statement(ParserClike *p) {
+    ClikeToken start = p->current;
+    ASTNodeClike *node = NULL;
+    switch (start.type) {
+        case CLIKE_TOKEN_LBRACE:
+            return block(p);
+        case CLIKE_TOKEN_SEMICOLON:
+            advanceParser(p);
+            return newASTNodeClike(TCAST_COMPOUND, start);
+        case CLIKE_TOKEN_IF:
+            node = newASTNodeClike(TCAST_IF, start);
+            advanceParser(p);
+            setLeftClike(node, condition(p));
+            setRightClike(node, statement(p));
+            if (matchToken(p, CLIKE_TOKEN_ELSE)) setThirdClike(node, statement(p));
+            return node;
+        case CLIKE_TOKEN_WHILE:
+            node = newASTNodeClike(TCAST_WHILE, start);
+            advanceParser(p);
+            setLeftClike(node, condition(p));
+            setRightClike(node, statement(p));
+            return node;
+        case CLIKE_TOKEN_DO:
+            node = newASTNodeClike(TCAST_DO_WHILE, start);
+            advanceParser(p);
+            setRightClike(node, statement(p));
+            expectToken(p, CLIKE_TOKEN_WHILE);
+            setLeftClike(node, condition(p));
+            break;
+        case CLIKE_TOKEN_FOR:
+            return forStatement(p);
+        case CLIKE_TOKEN_SWITCH:
+            return switchStatement(p);
+        case CLIKE_TOKEN_BREAK:
+        case CLIKE_TOKEN_CONTINUE:
+            node = newASTNodeClike(start.type == CLIKE_TOKEN_BREAK ? TCAST_BREAK : TCAST_CONTINUE, start);
+            advanceParser(p);
+            break;
+        case CLIKE_TOKEN_RETURN:
+            node = newASTNodeClike(TCAST_RETURN, start);
+            advanceParser(p);
+            if (!check(p, CLIKE_TOKEN_SEMICOLON)) {
+                refuseInitialiserList(p);
+                setLeftClike(node, expression(p));
+            }
+            break;
+        case CLIKE_TOKEN_JOIN:
+            advanceParser(p);
+            node = newThreadJoinClike(expression(p));
+            node->token = start;
+            break;
+        case CLIKE_TOKEN_CASE:
+        case CLIKE_TOKEN_DEFAULT:
+            syntaxErrorAt(p, start, "'%.*s' can only stand directly inside its switch", start.length, start.lexeme);
+            return errorNode(p);
+        case CLIKE_TOKEN_IMPORT:
+            syntaxErrorAt(p, start, "import can only stand outside functions");
+            return errorNode(p);
+        default:
+            if (startsType(start.type)) {
+                syntaxErrorAt(p, start, "a declaration needs a block here: { ... }");
+                return errorNode(p);
+            }
+            if (refuseUnknownType(p)) return errorNode(p);
+            if (start.type == CLIKE_TOKEN_IDENTIFIER && p->next.type == CLIKE_TOKEN_COLON) {
+                syntaxErrorAt(p, start, "labels and goto are not supported; use a loop with break and continue");
+                return errorNode(p);
+            }
+            node = expressionStatement(p);
+            break;
+    }
+    expectToken(p, CLIKE_TOKEN_SEMICOLON);
+    return node;
+}
+
+// ---- Declarations outside functions ----
+
+static ASTNodeClike *parameters(ParserClike *p) {
+    ASTNodeClike *list = newASTNodeClike(TCAST_PARAM, p->current);
+    expectToken(p, CLIKE_TOKEN_LPAREN);
+    if (check(p, CLIKE_TOKEN_VOID) && p->next.type == CLIKE_TOKEN_RPAREN) advanceParser(p);
+    if (!check(p, CLIKE_TOKEN_RPAREN)) {
+        do {
+            if (check(p, CLIKE_TOKEN_DOT)) {
+                syntaxErrorAt(p, p->current, "a variable number of arguments (...) is not supported");
+                break;
+            }
+            BaseType base = baseType(p);
+            addChildClike(list, declarator(p, &base, TCAST_PARAM));
+        } while (matchToken(p, CLIKE_TOKEN_COMMA));
+    }
+    expectToken(p, CLIKE_TOKEN_RPAREN);
+    return list;
+}
+
+static void function(ParserClike *p, ASTNodeClike *node) {
+    ClikeToken name = node->token;
+    node->type = TCAST_FUN_DECL;
+    freeASTClike(node->right);
+    node->right = NULL;
+    node->is_const = 0;
+    if (node->dim_count > 0) syntaxErrorAt(p, name, "a function cannot return an array");
+    setLeftClike(node, parameters(p));
+    if (node->left->child_count > 0 && tokenIs(&name, "main")) {
+        syntaxErrorAt(p, node->left->children[0]->token,
+                      "main has no parameters here; paramcount() and paramstr(i) give the program's arguments");
+    }
+    if (matchToken(p, CLIKE_TOKEN_SEMICOLON)) return;
+    if (!check(p, CLIKE_TOKEN_LBRACE)) {
+        expected(p, "'{' or ';'");
+        return;
+    }
+    for (int i = 0; i < node->left->child_count; i++) {
+        ASTNodeClike *param = node->left->children[i];
+        if (param->token.length == 0) syntaxErrorAt(p, param->left->token, "parameter %d has no name", i + 1);
+    }
+    setRightClike(node, block(p));
+}
+
+static void globalDeclaration(ParserClike *p) {
+    BaseType base = baseType(p);
+    if (base.type.record && matchToken(p, CLIKE_TOKEN_SEMICOLON)) return; // struct S; or struct S {...};
+    do {
+        ASTNodeClike *decl = declarator(p, &base, TCAST_VAR_DECL);
+        addChildClike(p->program, decl);
+        if (check(p, CLIKE_TOKEN_LPAREN)) {
+            function(p, decl);
             return;
         }
-    }
-    if (clike_import_count >= clike_import_capacity) {
-        int new_cap = clike_import_capacity ? clike_import_capacity * 2 : 4;
-        char **new_imports = (char**)realloc(clike_imports, sizeof(char*) * new_cap);
-        if (!new_imports) { free(path); return; }
-        clike_imports = new_imports;
-        clike_import_capacity = new_cap;
-    }
-    clike_imports[clike_import_count++] = path;
-    if (p) {
-        if (p->import_count >= p->import_capacity) {
-            int new_cap = p->import_capacity ? p->import_capacity * 2 : 4;
-            char **new_arr = (char**)realloc(p->imports, sizeof(char*) * new_cap);
-            if (!new_arr) return; // path stored globally, so still freed later
-            p->imports = new_arr;
-            p->import_capacity = new_cap;
-        }
-        p->imports[p->import_count++] = path;
-    }
+        initialiser(p, decl);
+    } while (matchToken(p, CLIKE_TOKEN_COMMA));
+    expectToken(p, CLIKE_TOKEN_SEMICOLON);
 }
 
 void initParserClike(ParserClike *parser, const char *source) {
+    memset(parser, 0, sizeof(*parser));
     clikeInitLexer(&parser->lexer, source);
     parser->current = clikeNextToken(&parser->lexer);
     parser->next = clikeNextToken(&parser->lexer);
-    parser->imports = NULL;
-    parser->import_count = 0;
-    parser->import_capacity = 0;
-    const_count = 0;
 }
 
 void freeParserClike(ParserClike *parser) {
-    if (!parser) return;
-    free(parser->imports);
-    parser->imports = NULL;
-    parser->import_count = 0;
-    parser->import_capacity = 0;
-    freeConstTable();
+    (void)parser; // It holds nothing of its own
 }
 
 ASTNodeClike* parseProgramClike(ParserClike *p) {
-    ASTNodeClike *prog = newASTNodeClike(TCAST_PROGRAM, p->current);
-    while (p->current.type != CLIKE_TOKEN_EOF) {
-        if (p->current.type == CLIKE_TOKEN_IMPORT) {
+    p->program = newASTNodeClike(TCAST_PROGRAM, p->current);
+    while (!check(p, CLIKE_TOKEN_EOF)) {
+        if (check(p, CLIKE_TOKEN_IMPORT)) {
+            bool directive = p->current.lexeme[0] == '#'; // `#import "x"` needs no ';'
             advanceParser(p);
-            ClikeToken pathTok = parseStringLiteral(p);
-            queueImportPath(p, pathTok);
-            expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-            continue;
-        } else if (p->current.type == CLIKE_TOKEN_STRUCT) {
+            ASTNodeClike *path = stringNode(p);
+            path->type = TCAST_IMPORT;
+            addChildClike(p->program, path);
+            if (!directive || check(p, CLIKE_TOKEN_SEMICOLON)) expectToken(p, CLIKE_TOKEN_SEMICOLON);
+        } else if (check(p, CLIKE_TOKEN_SEMICOLON)) {
             advanceParser(p);
-            ClikeToken nameTok = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "struct name");
-            if (p->current.type == CLIKE_TOKEN_LBRACE) {
-                ASTNodeClike *decl = structDeclaration(p, nameTok);
-                addChildClike(prog, decl);
-            } else {
-                int isPtr = 0;
-                if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); isPtr = 1; }
-                ClikeToken ident = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "identifier");
-                if (p->current.type == CLIKE_TOKEN_LPAREN) {
-                    ASTNodeClike *decl = structFunDeclaration(p, nameTok, ident, isPtr);
-                    addChildClike(prog, decl);
-                } else {
-                    ASTNodeClike *decl = structVarDeclarationNoSemi(p, nameTok, ident, isPtr);
-                    addChildClike(prog, decl);
-                    while (matchToken(p, CLIKE_TOKEN_COMMA)) {
-                        int ptr = 0;
-                        if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); ptr = 1; }
-                        ClikeToken id = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "identifier");
-                        ASTNodeClike *d = structVarDeclarationNoSemi(p, nameTok, id, ptr);
-                        addChildClike(prog, d);
-                    }
-                    expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-                }
-            }
-        } else if (p->current.type == CLIKE_TOKEN_CONST || isTypeToken(p->current.type)) {
-            int isConst = 0;
-            if (p->current.type == CLIKE_TOKEN_CONST) { advanceParser(p); isConst = 1; }
-            if (!isTypeToken(p->current.type)) {
-                fprintf(stderr, "Parse error at line %d, column %d: expected type after const\n",
-                        p->current.line, p->current.column);
-                clike_error_count++;
-                break;
-            }
-            ClikeToken type_tok = parseTypeToken(p);
-            int isPtr = 0;
-            if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); isPtr = 1; }
-            ClikeToken ident = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "identifier");
-            if (p->current.type == CLIKE_TOKEN_LPAREN) {
-                ASTNodeClike *decl = funDeclaration(p, type_tok, ident, isPtr);
-                addChildClike(prog, decl);
-            } else {
-                ASTNodeClike *decl = varDeclarationNoSemi(p, type_tok, ident, isPtr);
-                decl->is_const = isConst;
-                addChildClike(prog, decl);
-                while (matchToken(p, CLIKE_TOKEN_COMMA)) {
-                    int ptr = 0;
-                    if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); ptr = 1; }
-                    ClikeToken id = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "identifier");
-                    ASTNodeClike *d = varDeclarationNoSemi(p, type_tok, id, ptr);
-                    d->is_const = isConst;
-                    addChildClike(prog, d);
-                }
-                expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-            }
+        } else if (startsType(p->current.type) || refuseUnknownType(p)) {
+            globalDeclaration(p);
+        } else if (check(p, CLIKE_TOKEN_IDENTIFIER) && p->next.type == CLIKE_TOKEN_LPAREN) {
+            syntaxErrorAt(p, p->current, "'%.*s' needs a type in front of it", p->current.length, p->current.lexeme);
         } else {
-            fprintf(stderr, "Unexpected token %s at line %d, column %d\n",
-                    clikeTokenTypeToString(p->current.type),
-                    p->current.line, p->current.column);
-            clike_error_count++;
-            advanceParser(p);
+            expected(p, "a declaration or a function");
         }
     }
-    return prog;
-}
-
-void clikeResetParserState(void) {
-    if (clike_imports) {
-        for (int i = 0; i < clike_import_count; ++i) {
-            free(clike_imports[i]);
-        }
-        free(clike_imports);
-        clike_imports = NULL;
-    }
-    clike_import_count = 0;
-    clike_import_capacity = 0;
-}
-
-static int isTypeToken(ClikeTokenType t) {
-    return t == CLIKE_TOKEN_INT || t == CLIKE_TOKEN_LONG ||
-           t == CLIKE_TOKEN_LONG_LONG || t == CLIKE_TOKEN_VOID ||
-           t == CLIKE_TOKEN_FLOAT || t == CLIKE_TOKEN_DOUBLE ||
-           t == CLIKE_TOKEN_LONG_DOUBLE || t == CLIKE_TOKEN_STR ||
-           t == CLIKE_TOKEN_TEXT || t == CLIKE_TOKEN_MSTREAM ||
-           t == CLIKE_TOKEN_TASK || t == CLIKE_TOKEN_CHANNEL ||
-           t == CLIKE_TOKEN_CHAR || t == CLIKE_TOKEN_BYTE ||
-           t == CLIKE_TOKEN_WORD || t == CLIKE_TOKEN_UINT8 ||
-           t == CLIKE_TOKEN_UINT16 || t == CLIKE_TOKEN_UINT32 ||
-           t == CLIKE_TOKEN_UINT64;
-}
-
-
-static ASTNodeClike* structFunDeclaration(ParserClike *p, ClikeToken nameTok, ClikeToken ident, int isPointer) {
-    (void)nameTok;
-    expectToken(p, CLIKE_TOKEN_LPAREN, "(");
-    ASTNodeClike *paramsNode = params(p);
-    expectToken(p, CLIKE_TOKEN_RPAREN, ")");
-    ASTNodeClike *body = compoundStmt(p);
-    ASTNodeClike *node = newASTNodeClike(TCAST_FUN_DECL, ident);
-    node->var_type = isPointer ? TYPE_POINTER : TYPE_RECORD;
-    node->element_type = isPointer ? TYPE_RECORD : TYPE_UNKNOWN;
-    setLeftClike(node, paramsNode);
-    setRightClike(node, body);
-    return node;
-}
-
-static ASTNodeClike* parseArrayDim(ParserClike *p) {
-    ASTNodeClike *expr = expression(p);
-    return optimizeClikeAST(expr);
-}
-
-static ASTNodeClike* varDeclarationNoSemi(ParserClike *p, ClikeToken type_token, ClikeToken ident, int isPointer) {
-    ASTNodeClike *node = newASTNodeClike(TCAST_VAR_DECL, ident);
-    node->var_type = isPointer ? TYPE_POINTER : clikeTokenTypeToVarType(type_token.type);
-    node->element_type = isPointer ? clikeTokenTypeToVarType(type_token.type) : TYPE_UNKNOWN;
-    setRightClike(node, newASTNodeClike(TCAST_IDENTIFIER, type_token));
-    node->right->var_type = node->var_type;
-    if (matchToken(p, CLIKE_TOKEN_LBRACKET)) {
-        int capacity = 4;
-        int count = 0;
-        int *dims = (int*)malloc(sizeof(int) * capacity);
-        ASTNodeClike **dim_exprs = (ASTNodeClike**)malloc(sizeof(ASTNodeClike*) * capacity);
-        do {
-            if (count >= capacity) {
-                capacity *= 2;
-                /* Each list is taken as soon as it has grown, so neither is lost if the
-                 * other can't. Out of memory is a compile error, and the dimensions so far
-                 * are all the declaration gets. */
-                int *more_dims = (int*)realloc(dims, sizeof(int) * capacity);
-                if (more_dims) dims = more_dims;
-                ASTNodeClike **more_exprs = more_dims
-                    ? (ASTNodeClike**)realloc(dim_exprs, sizeof(ASTNodeClike*) * capacity)
-                    : NULL;
-                if (more_exprs) dim_exprs = more_exprs;
-                if (!more_dims || !more_exprs) {
-                    fprintf(stderr, "Memory allocation error parsing array dimensions\n");
-                    clike_error_count++;
-                    break;
-                }
-            }
-            ASTNodeClike *dimExpr = NULL;
-            if (p->current.type != CLIKE_TOKEN_RBRACKET) {
-                dimExpr = parseArrayDim(p);
-                int ok; long long val = evalConstExpr(dimExpr, &ok);
-                dims[count] = ok ? (int)val : 0;
-                dim_exprs[count] = dimExpr;
-                if (dimExpr) dimExpr->parent = node;
-            } else {
-                dims[count] = 0;
-                dim_exprs[count] = NULL;
-            }
-            count++;
-            expectToken(p, CLIKE_TOKEN_RBRACKET, "]");
-        } while (matchToken(p, CLIKE_TOKEN_LBRACKET));
-
-        node->is_array = 1;
-        node->array_size = (count > 0 && dims[0] != 0) ? dims[0] : 0;
-        node->array_dims = dims;
-        node->array_dim_exprs = dim_exprs;
-        node->dim_count = count;
-        node->element_type = node->var_type;
-        node->var_type = TYPE_ARRAY;
-    }
-    if (matchToken(p, CLIKE_TOKEN_EQUAL)) {
-        setLeftClike(node, expression(p));
-    }
-
-    if (node->is_array && node->dim_count > 0 && node->array_dims[0] == 0 &&
-        node->element_type == TYPE_CHAR && node->left &&
-        node->left->type == TCAST_STRING) {
-        node->array_dims[0] = node->left->token.length + 1;
-        node->array_size = node->array_dims[0];
-    }
-
-    if (node->left) {
-        setLeftClike(node, optimizeClikeAST(node->left));
-        int ok;
-        long long val = evalConstExpr(node->left, &ok);
-        if (ok) {
-            addConst(ident.lexeme, ident.length, val);
-        }
-    }
-    return node;
-}
-
-static ASTNodeClike* structVarDeclarationNoSemi(ParserClike *p, ClikeToken nameTok, ClikeToken ident, int isPointer) {
-    ASTNodeClike *node = newASTNodeClike(TCAST_VAR_DECL, ident);
-    node->var_type = isPointer ? TYPE_POINTER : TYPE_RECORD;
-    node->element_type = isPointer ? TYPE_RECORD : TYPE_UNKNOWN;
-    setRightClike(node, newASTNodeClike(TCAST_IDENTIFIER, nameTok));
-    node->right->var_type = node->var_type;
-    if (matchToken(p, CLIKE_TOKEN_EQUAL)) {
-        setLeftClike(node, expression(p));
-    }
-    return node;
-}
-
-static ASTNodeClike* structDeclaration(ParserClike *p, ClikeToken nameTok) {
-    ASTNodeClike *node = newASTNodeClike(TCAST_STRUCT_DECL, nameTok);
-    AST *recordAst = newASTNode(AST_RECORD_TYPE, NULL);
-    setTypeAST(recordAst, TYPE_RECORD);
-    char *name = clikeTokenToCString(nameTok);
-    int duplicate = clikeLookupStruct(name) != NULL;
-
-    expectToken(p, CLIKE_TOKEN_LBRACE, "{");
-    while (p->current.type != CLIKE_TOKEN_RBRACE && p->current.type != CLIKE_TOKEN_EOF) {
-        ClikeToken typeTok = parseTypeToken(p);
-        ClikeToken structTypeTok; structTypeTok.lexeme = NULL; structTypeTok.length = 0;
-        if (typeTok.type == CLIKE_TOKEN_STRUCT) {
-            structTypeTok = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "struct name");
-        }
-        int isPtr = 0;
-        if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); isPtr = 1; }
-        ClikeToken fieldName = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "field name");
-        expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-
-        ASTNodeClike *fieldDecl = NULL;
-        if (typeTok.type == CLIKE_TOKEN_STRUCT) {
-            fieldDecl = newASTNodeClike(TCAST_VAR_DECL, fieldName);
-            fieldDecl->var_type = isPtr ? TYPE_POINTER : TYPE_RECORD;
-            fieldDecl->element_type = isPtr ? TYPE_RECORD : TYPE_UNKNOWN;
-            setRightClike(fieldDecl, newASTNodeClike(TCAST_IDENTIFIER, structTypeTok));
-            fieldDecl->right->var_type = fieldDecl->var_type;
-        } else {
-            fieldDecl = newASTNodeClike(TCAST_VAR_DECL, fieldName);
-            fieldDecl->var_type = isPtr ? TYPE_POINTER : clikeTokenTypeToVarType(typeTok.type);
-            fieldDecl->element_type = isPtr ? clikeTokenTypeToVarType(typeTok.type) : TYPE_UNKNOWN;
-            setRightClike(fieldDecl, newASTNodeClike(TCAST_IDENTIFIER, typeTok));
-            fieldDecl->right->var_type = fieldDecl->var_type;
-        }
-        addChildClike(node, fieldDecl);
-
-        // Build core AST field declaration
-        AST *fieldAst = newASTNode(AST_VAR_DECL, NULL);
-        char *fnameStr = clikeTokenToCString(fieldName);
-        Token *fnameTok = makeIdentToken(fnameStr);
-        free(fnameStr);
-        AST *varNode = newASTNode(AST_VARIABLE, fnameTok);
-        addChild(fieldAst, varNode);
-
-        AST *typeAst = NULL;
-        if (typeTok.type == CLIKE_TOKEN_STRUCT) {
-            char *stype = clikeTokenToCString(structTypeTok);
-            Token *stypeTok = makeIdentToken(stype);
-            AST *base = newASTNode(AST_TYPE_IDENTIFIER, stypeTok);
-            if (isPtr) {
-                AST *ptrAst = newASTNode(AST_POINTER_TYPE, NULL);
-                setRight(ptrAst, base);
-                setTypeAST(ptrAst, TYPE_POINTER);
-                typeAst = ptrAst;
-            } else {
-                typeAst = base;
-            }
-            free(stype);
-        } else {
-            AST *base = makeBuiltinTypeAST(typeTok);
-            if (isPtr) {
-                AST *ptrAst = newASTNode(AST_POINTER_TYPE, NULL);
-                setRight(ptrAst, base);
-                setTypeAST(ptrAst, TYPE_POINTER);
-                typeAst = ptrAst;
-            } else {
-                typeAst = base;
-            }
-        }
-        setRight(fieldAst, typeAst);
-        setTypeAST(fieldAst, typeAst ? typeAst->var_type : TYPE_UNKNOWN);
-        addChild(recordAst, fieldAst);
-    }
-    expectToken(p, CLIKE_TOKEN_RBRACE, "}");
-    expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-
-    if (duplicate) {
-        fprintf(stderr,
-                "Parse error: struct '%s' redefinition at line %d, column %d\n",
-                name,
-                nameTok.line,
-                nameTok.column);
-        clike_error_count++;
-        freeAST(recordAst);
-    } else {
-        clikeRegisterStruct(name, recordAst);
-    }
-    free(name);
-    return node;
-}
-
-static ASTNodeClike* funDeclaration(ParserClike *p, ClikeToken type_token, ClikeToken ident, int isPointer) {
-    expectToken(p, CLIKE_TOKEN_LPAREN, "(");
-    ASTNodeClike *paramsNode = params(p);
-    expectToken(p, CLIKE_TOKEN_RPAREN, ")");
-    ASTNodeClike *node = newASTNodeClike(TCAST_FUN_DECL, ident);
-    node->var_type = isPointer ? TYPE_POINTER : clikeTokenTypeToVarType(type_token.type);
-    if (isPointer) node->element_type = clikeTokenTypeToVarType(type_token.type);
-    setLeftClike(node, paramsNode);
-    if (p->current.type == CLIKE_TOKEN_SEMICOLON) {
-        advanceParser(p);
-        return node;
-    }
-    ASTNodeClike *body = compoundStmt(p);
-    setRightClike(node, body);
-    return node;
-}
-
-static ASTNodeClike* params(ParserClike *p) {
-    /* allow both "void" and empty parameter lists */
-    if (p->current.type == CLIKE_TOKEN_VOID) { advanceParser(p); return NULL; }
-    if (p->current.type == CLIKE_TOKEN_RPAREN) { return NULL; }
-    ASTNodeClike *paramList = newASTNodeClike(TCAST_PARAM, p->current);
-    ASTNodeClike *first = param(p);
-    addChildClike(paramList, first);
-    while (matchToken(p, CLIKE_TOKEN_COMMA)) {
-        ASTNodeClike *pr = param(p);
-        addChildClike(paramList, pr);
-    }
-    return paramList;
-}
-
-static ASTNodeClike* param(ParserClike *p) {
-    int isConst = 0;
-    if (p->current.type == CLIKE_TOKEN_CONST) { advanceParser(p); isConst = 1; }
-    if (p->current.type == CLIKE_TOKEN_STRUCT) {
-        advanceParser(p);
-        ClikeToken nameTok = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "struct name");
-        int isPtr = 0;
-        if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); isPtr = 1; }
-        ClikeToken ident = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "param name");
-        ASTNodeClike *node = newASTNodeClike(TCAST_PARAM, ident);
-        node->var_type = isPtr ? TYPE_POINTER : TYPE_RECORD;
-        node->element_type = isPtr ? TYPE_RECORD : TYPE_UNKNOWN;
-        ASTNodeClike *typeNode = newASTNodeClike(TCAST_IDENTIFIER, nameTok);
-        typeNode->var_type = node->var_type;
-        setLeftClike(node, typeNode);
-        node->is_const = isConst;
-        return node;
-    } else {
-        ClikeToken type_tok = parseTypeToken(p);
-        int isPtr = 0;
-        if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); isPtr = 1; }
-        ClikeToken ident = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "param name");
-        ASTNodeClike *node = newASTNodeClike(TCAST_PARAM, ident);
-        node->var_type = isPtr ? TYPE_POINTER : clikeTokenTypeToVarType(type_tok.type);
-        node->element_type = isPtr ? clikeTokenTypeToVarType(type_tok.type) : TYPE_UNKNOWN;
-        setLeftClike(node, newASTNodeClike(TCAST_IDENTIFIER, type_tok));
-        node->left->var_type = node->var_type;
-        node->is_const = isConst;
-        return node;
-    }
-}
-
-static ASTNodeClike* compoundStmt(ParserClike *p) {
-    ASTNodeClike *node = newASTNodeClike(TCAST_COMPOUND, p->current);
-    expectToken(p, CLIKE_TOKEN_LBRACE, "{");
-    while (p->current.type != CLIKE_TOKEN_RBRACE && p->current.type != CLIKE_TOKEN_EOF) {
-        if (p->current.type == CLIKE_TOKEN_STRUCT) {
-            advanceParser(p);
-            ClikeToken nameTok = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "struct name");
-            if (p->current.type == CLIKE_TOKEN_LBRACE) {
-                ASTNodeClike *decl = structDeclaration(p, nameTok);
-                addChildClike(node, decl);
-            } else {
-                int isPtr = 0;
-                if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); isPtr = 1; }
-                ClikeToken ident = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "identifier");
-                ASTNodeClike *decl = structVarDeclarationNoSemi(p, nameTok, ident, isPtr);
-                addChildClike(node, decl);
-                while (matchToken(p, CLIKE_TOKEN_COMMA)) {
-                    int ptr = 0;
-                    if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); ptr = 1; }
-                    ClikeToken id = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "identifier");
-                    ASTNodeClike *d = structVarDeclarationNoSemi(p, nameTok, id, ptr);
-                    addChildClike(node, d);
-                }
-                expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-            }
-        } else if (p->current.type == CLIKE_TOKEN_CONST || isTypeToken(p->current.type)) {
-            int isConst = 0;
-            if (p->current.type == CLIKE_TOKEN_CONST) { advanceParser(p); isConst = 1; }
-            if (!isTypeToken(p->current.type)) {
-                fprintf(stderr, "Parse error at line %d, column %d: expected type after const\n",
-                        p->current.line, p->current.column);
-                clike_error_count++;
-                break;
-            }
-            ClikeToken type_tok = parseTypeToken(p);
-            int isPtr = 0;
-            if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); isPtr = 1; }
-            ClikeToken ident = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "identifier");
-            ASTNodeClike *decl = varDeclarationNoSemi(p, type_tok, ident, isPtr);
-            decl->is_const = isConst;
-            addChildClike(node, decl);
-            while (matchToken(p, CLIKE_TOKEN_COMMA)) {
-                int ptr = 0;
-                if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); ptr = 1; }
-                ClikeToken id = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "identifier");
-                ASTNodeClike *d = varDeclarationNoSemi(p, type_tok, id, ptr);
-                d->is_const = isConst;
-                addChildClike(node, d);
-            }
-            expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-        } else {
-            ASTNodeClike *stmt = statement(p);
-            if (stmt) addChildClike(node, stmt);
-        }
-    }
-    expectToken(p, CLIKE_TOKEN_RBRACE, "}");
-    return node;
-}
-
-static ASTNodeClike* anyStatement(ParserClike *p) {
-    switch (p->current.type) {
-        case CLIKE_TOKEN_IF: return ifStatement(p);
-        case CLIKE_TOKEN_WHILE: return whileStatement(p);
-        case CLIKE_TOKEN_FOR: return forStatement(p);
-        case CLIKE_TOKEN_DO: return doWhileStatement(p);
-        case CLIKE_TOKEN_SWITCH: return switchStatement(p);
-        case CLIKE_TOKEN_BREAK: return breakStatement(p);
-        case CLIKE_TOKEN_CONTINUE: return continueStatement(p);
-        case CLIKE_TOKEN_RETURN: return returnStatement(p);
-        case CLIKE_TOKEN_JOIN: return clikeJoinStatement(p);
-        case CLIKE_TOKEN_LBRACE: return compoundStmt(p);
-        default: return expressionStatement(p);
-    }
-}
-
-/* A statement's place is where it starts, which its node is made too late to know. */
-static ASTNodeClike* statement(ParserClike *p) {
-    ClikeToken start = p->current;
-    ASTNodeClike *node = anyStatement(p);
-    if (node) node->token = start;
-    return node;
-}
-
-static ASTNodeClike* ifStatement(ParserClike *p) {
-    expectToken(p, CLIKE_TOKEN_IF, "if");
-    expectToken(p, CLIKE_TOKEN_LPAREN, "(");
-    ASTNodeClike *cond = expression(p);
-    expectToken(p, CLIKE_TOKEN_RPAREN, ")");
-    ASTNodeClike *thenBranch = statement(p);
-    ASTNodeClike *elseBranch = NULL;
-    if (matchToken(p, CLIKE_TOKEN_ELSE)) {
-        elseBranch = statement(p);
-    }
-    ASTNodeClike *node = newASTNodeClike(TCAST_IF, p->current);
-    setLeftClike(node, cond);
-    setRightClike(node, thenBranch);
-    setThirdClike(node, elseBranch);
-    return node;
-}
-
-static ASTNodeClike* whileStatement(ParserClike *p) {
-    expectToken(p, CLIKE_TOKEN_WHILE, "while");
-    expectToken(p, CLIKE_TOKEN_LPAREN, "(");
-    ASTNodeClike *cond = expression(p);
-    expectToken(p, CLIKE_TOKEN_RPAREN, ")");
-    ASTNodeClike *body = statement(p);
-    ASTNodeClike *node = newASTNodeClike(TCAST_WHILE, p->current);
-    setLeftClike(node, cond);
-    setRightClike(node, body);
-    return node;
-}
-
-static ASTNodeClike* forStatement(ParserClike *p) {
-    expectToken(p, CLIKE_TOKEN_FOR, "for");
-    expectToken(p, CLIKE_TOKEN_LPAREN, "(");
-    ASTNodeClike *init = NULL;
-    if (p->current.type != CLIKE_TOKEN_SEMICOLON) {
-        if (p->current.type == CLIKE_TOKEN_STRUCT) {
-            advanceParser(p);
-            ClikeToken nameTok = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "struct name");
-            int isPtr = 0;
-            if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); isPtr = 1; }
-            ClikeToken ident = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "identifier");
-            init = structVarDeclarationNoSemi(p, nameTok, ident, isPtr);
-            if (matchToken(p, CLIKE_TOKEN_COMMA)) {
-                ASTNodeClike *comp = newASTNodeClike(TCAST_COMPOUND, ident);
-                addChildClike(comp, init);
-                do {
-                    int ptr = 0;
-                    if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); ptr = 1; }
-                    ClikeToken id = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "identifier");
-                    ASTNodeClike *d = structVarDeclarationNoSemi(p, nameTok, id, ptr);
-                    addChildClike(comp, d);
-                } while (matchToken(p, CLIKE_TOKEN_COMMA));
-                init = comp;
-            }
-        } else if (p->current.type == CLIKE_TOKEN_CONST || isTypeToken(p->current.type)) {
-            int isConst = 0;
-            if (p->current.type == CLIKE_TOKEN_CONST) { advanceParser(p); isConst = 1; }
-            if (!isTypeToken(p->current.type)) {
-                fprintf(stderr, "Parse error at line %d, column %d: expected type after const\n",
-                        p->current.line, p->current.column);
-                clike_error_count++;
-            }
-            ClikeToken type_tok = parseTypeToken(p);
-            int isPtr = 0;
-            if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); isPtr = 1; }
-            ClikeToken ident = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "identifier");
-            init = varDeclarationNoSemi(p, type_tok, ident, isPtr);
-            init->is_const = isConst;
-            if (matchToken(p, CLIKE_TOKEN_COMMA)) {
-                ASTNodeClike *comp = newASTNodeClike(TCAST_COMPOUND, ident);
-                addChildClike(comp, init);
-                do {
-                    int ptr = 0;
-                    if (p->current.type == CLIKE_TOKEN_STAR) { advanceParser(p); ptr = 1; }
-                    ClikeToken id = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "identifier");
-                    ASTNodeClike *d = varDeclarationNoSemi(p, type_tok, id, ptr);
-                    d->is_const = isConst;
-                    addChildClike(comp, d);
-                } while (matchToken(p, CLIKE_TOKEN_COMMA));
-                init = comp;
-            }
-        } else {
-            init = expression(p);
-        }
-    }
-    expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-    ASTNodeClike *cond = NULL;
-    if (p->current.type != CLIKE_TOKEN_SEMICOLON) cond = expression(p);
-    expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-    ASTNodeClike *post = NULL;
-    if (p->current.type != CLIKE_TOKEN_RPAREN) post = expression(p);
-    expectToken(p, CLIKE_TOKEN_RPAREN, ")");
-    ASTNodeClike *body = statement(p);
-    ASTNodeClike *node = newASTNodeClike(TCAST_FOR, p->current);
-    setLeftClike(node, init);
-    setRightClike(node, cond);
-    setThirdClike(node, post);
-    if (body) addChildClike(node, body);
-    return node;
-}
-
-static ASTNodeClike* doWhileStatement(ParserClike *p) {
-    expectToken(p, CLIKE_TOKEN_DO, "do");
-    ASTNodeClike *body = statement(p);
-    expectToken(p, CLIKE_TOKEN_WHILE, "while");
-    expectToken(p, CLIKE_TOKEN_LPAREN, "(");
-    ASTNodeClike *cond = expression(p);
-    expectToken(p, CLIKE_TOKEN_RPAREN, ")");
-    expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-    ASTNodeClike *node = newASTNodeClike(TCAST_DO_WHILE, p->current);
-    setLeftClike(node, cond);
-    setRightClike(node, body);
-    return node;
-}
-
-static ASTNodeClike* switchStatement(ParserClike *p) {
-    expectToken(p, CLIKE_TOKEN_SWITCH, "switch");
-    expectToken(p, CLIKE_TOKEN_LPAREN, "(");
-    ASTNodeClike *expr = expression(p);
-    expectToken(p, CLIKE_TOKEN_RPAREN, ")");
-    ASTNodeClike *node = newASTNodeClike(TCAST_SWITCH, p->current);
-    setLeftClike(node, expr);
-    expectToken(p, CLIKE_TOKEN_LBRACE, "{");
-    while (p->current.type == CLIKE_TOKEN_CASE) {
-        advanceParser(p);
-        ASTNodeClike *val = expression(p);
-        expectToken(p, CLIKE_TOKEN_COLON, ":");
-        ASTNodeClike *br = newASTNodeClike(TCAST_CASE, val->token);
-        setLeftClike(br, val);
-        while (p->current.type != CLIKE_TOKEN_CASE &&
-               p->current.type != CLIKE_TOKEN_DEFAULT &&
-               p->current.type != CLIKE_TOKEN_RBRACE &&
-               p->current.type != CLIKE_TOKEN_EOF) {
-            ASTNodeClike *stmt = statement(p);
-            if (stmt) addChildClike(br, stmt);
-        }
-        addChildClike(node, br);
-    }
-    if (p->current.type == CLIKE_TOKEN_DEFAULT) {
-        ASTNodeClike *defBlock = newASTNodeClike(TCAST_COMPOUND, p->current);
-        advanceParser(p);
-        expectToken(p, CLIKE_TOKEN_COLON, ":");
-        while (p->current.type != CLIKE_TOKEN_RBRACE &&
-               p->current.type != CLIKE_TOKEN_EOF) {
-            ASTNodeClike *stmt = statement(p);
-            if (stmt) addChildClike(defBlock, stmt);
-        }
-        setRightClike(node, defBlock);
-    }
-    expectToken(p, CLIKE_TOKEN_RBRACE, "}");
-    return node;
-}
-
-static ASTNodeClike* breakStatement(ParserClike *p) {
-    ClikeToken tok = p->current;
-    expectToken(p, CLIKE_TOKEN_BREAK, "break");
-    expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-    return newASTNodeClike(TCAST_BREAK, tok);
-}
-
-static ASTNodeClike* continueStatement(ParserClike *p) {
-    ClikeToken tok = p->current;
-    expectToken(p, CLIKE_TOKEN_CONTINUE, "continue");
-    expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-    return newASTNodeClike(TCAST_CONTINUE, tok);
-}
-
-static ASTNodeClike* returnStatement(ParserClike *p) {
-    expectToken(p, CLIKE_TOKEN_RETURN, "return");
-    ASTNodeClike *expr = NULL;
-    if (p->current.type != CLIKE_TOKEN_SEMICOLON) {
-        expr = expression(p);
-    }
-    expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-    ASTNodeClike *node = newASTNodeClike(TCAST_RETURN, p->current);
-    setLeftClike(node, expr);
-    return node;
-}
-
-ASTNodeClike* clikeJoinStatement(ParserClike *p) {
-    ClikeToken tok = p->current;
-    expectToken(p, CLIKE_TOKEN_JOIN, "join");
-    ASTNodeClike *expr = expression(p);
-    expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-    ASTNodeClike *node = newThreadJoinClike(expr);
-    node->token = tok;
-    return node;
-}
-
-ASTNodeClike* clikeSpawnStatement(ParserClike *p) {
-    ClikeToken tok = p->current;
-    expectToken(p, CLIKE_TOKEN_SPAWN, "spawn");
-    ClikeToken ident = p->current;
-    expectToken(p, CLIKE_TOKEN_IDENTIFIER, "identifier");
-    ASTNodeClike *callNode = call(p, ident);
-    ASTNodeClike *node = newThreadSpawnClike(callNode);
-    node->token = tok;
-    node->var_type = TYPE_INT32;
-    return node;
-}
-
-static ASTNodeClike* expressionStatement(ParserClike *p) {
-    if (p->current.type == CLIKE_TOKEN_SEMICOLON) {
-        advanceParser(p);
-        return newASTNodeClike(TCAST_EXPR_STMT, p->current);
-    }
-    ASTNodeClike *expr = expression(p);
-    expectToken(p, CLIKE_TOKEN_SEMICOLON, ";");
-    ASTNodeClike *node = newASTNodeClike(TCAST_EXPR_STMT, p->current);
-    setLeftClike(node, expr);
-    return node;
-}
-
-static ASTNodeClike* expression(ParserClike *p) { return assignment(p); }
-
-static ASTNodeClike* assignment(ParserClike *p) {
-    ASTNodeClike *node = conditional(p);
-    ClikeTokenType t = p->current.type;
-    if (t == CLIKE_TOKEN_EQUAL) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *right = assignment(p);
-        ASTNodeClike *assign = newASTNodeClike(TCAST_ASSIGN, op);
-        setLeftClike(assign, node);
-        setRightClike(assign, right);
-        return assign;
-    } else if (
-        t == CLIKE_TOKEN_PLUS_EQUAL || t == CLIKE_TOKEN_MINUS_EQUAL ||
-        t == CLIKE_TOKEN_STAR_EQUAL || t == CLIKE_TOKEN_SLASH_EQUAL ||
-        t == CLIKE_TOKEN_PERCENT_EQUAL || t == CLIKE_TOKEN_BIT_AND_EQUAL ||
-        t == CLIKE_TOKEN_BIT_OR_EQUAL || t == CLIKE_TOKEN_BIT_XOR_EQUAL ||
-        t == CLIKE_TOKEN_SHL_EQUAL || t == CLIKE_TOKEN_SHR_EQUAL
-    ) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *right = assignment(p);
-        ClikeToken binTok = op;
-        switch (t) {
-            case CLIKE_TOKEN_PLUS_EQUAL:
-                binTok.type = CLIKE_TOKEN_PLUS; binTok.lexeme = "+"; binTok.length = 1; break;
-            case CLIKE_TOKEN_MINUS_EQUAL:
-                binTok.type = CLIKE_TOKEN_MINUS; binTok.lexeme = "-"; binTok.length = 1; break;
-            case CLIKE_TOKEN_STAR_EQUAL:
-                binTok.type = CLIKE_TOKEN_STAR; binTok.lexeme = "*"; binTok.length = 1; break;
-            case CLIKE_TOKEN_SLASH_EQUAL:
-                binTok.type = CLIKE_TOKEN_SLASH; binTok.lexeme = "/"; binTok.length = 1; break;
-            case CLIKE_TOKEN_PERCENT_EQUAL:
-                binTok.type = CLIKE_TOKEN_PERCENT; binTok.lexeme = "%"; binTok.length = 1; break;
-            case CLIKE_TOKEN_BIT_AND_EQUAL:
-                binTok.type = CLIKE_TOKEN_BIT_AND; binTok.lexeme = "&"; binTok.length = 1; break;
-            case CLIKE_TOKEN_BIT_OR_EQUAL:
-                binTok.type = CLIKE_TOKEN_BIT_OR; binTok.lexeme = "|"; binTok.length = 1; break;
-            case CLIKE_TOKEN_BIT_XOR_EQUAL:
-                binTok.type = CLIKE_TOKEN_BIT_XOR; binTok.lexeme = "^"; binTok.length = 1; break;
-            case CLIKE_TOKEN_SHL_EQUAL:
-                binTok.type = CLIKE_TOKEN_SHL; binTok.lexeme = "<<"; binTok.length = 2; break;
-            case CLIKE_TOKEN_SHR_EQUAL:
-                binTok.type = CLIKE_TOKEN_SHR; binTok.lexeme = ">>"; binTok.length = 2; break;
-            default: break; // unreachable
-        }
-        ASTNodeClike *bin = newASTNodeClike(TCAST_BINOP, binTok);
-        setLeftClike(bin, cloneASTClike(node));
-        setRightClike(bin, right);
-        ClikeToken eqTok = op; eqTok.type = CLIKE_TOKEN_EQUAL; eqTok.lexeme = "="; eqTok.length = 1;
-        ASTNodeClike *assign = newASTNodeClike(TCAST_ASSIGN, eqTok);
-        setLeftClike(assign, node);
-        setRightClike(assign, bin);
-        return assign;
-    }
-    return node;
-}
-
-static ASTNodeClike* conditional(ParserClike *p) {
-    ASTNodeClike *node = logicalOr(p);
-    if (p->current.type == CLIKE_TOKEN_QUESTION) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *thenBranch = assignment(p);
-        expectToken(p, CLIKE_TOKEN_COLON, ":");
-        ASTNodeClike *elseBranch = assignment(p);
-        ASTNodeClike *cond = newASTNodeClike(TCAST_TERNARY, op);
-        setLeftClike(cond, node);
-        setRightClike(cond, thenBranch);
-        setThirdClike(cond, elseBranch);
-        return cond;
-    }
-    return node;
-}
-
-static ASTNodeClike* logicalOr(ParserClike *p) {
-    ASTNodeClike *node = logicalAnd(p);
-    while (p->current.type == CLIKE_TOKEN_OR_OR) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *rhs = logicalAnd(p);
-        ASTNodeClike *bin = newASTNodeClike(TCAST_BINOP, op);
-        setLeftClike(bin, node);
-        setRightClike(bin, rhs);
-        node = bin;
-    }
-    return node;
-}
-
-static ASTNodeClike* logicalAnd(ParserClike *p) {
-    ASTNodeClike *node = bitwiseOr(p);
-    while (p->current.type == CLIKE_TOKEN_AND_AND) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *rhs = bitwiseOr(p);
-        ASTNodeClike *bin = newASTNodeClike(TCAST_BINOP, op);
-        setLeftClike(bin, node);
-        setRightClike(bin, rhs);
-        node = bin;
-    }
-    return node;
-}
-
-static ASTNodeClike* bitwiseOr(ParserClike *p) {
-    ASTNodeClike *node = bitwiseXor(p);
-    while (p->current.type == CLIKE_TOKEN_BIT_OR) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *rhs = bitwiseXor(p);
-        ASTNodeClike *bin = newASTNodeClike(TCAST_BINOP, op);
-        setLeftClike(bin, node);
-        setRightClike(bin, rhs);
-        node = bin;
-    }
-    return node;
-}
-
-static ASTNodeClike* bitwiseXor(ParserClike *p) {
-    ASTNodeClike *node = bitwiseAnd(p);
-    while (p->current.type == CLIKE_TOKEN_BIT_XOR) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *rhs = bitwiseAnd(p);
-        ASTNodeClike *bin = newASTNodeClike(TCAST_BINOP, op);
-        setLeftClike(bin, node);
-        setRightClike(bin, rhs);
-        node = bin;
-    }
-    return node;
-}
-
-static ASTNodeClike* bitwiseAnd(ParserClike *p) {
-    ASTNodeClike *node = equality(p);
-    while (p->current.type == CLIKE_TOKEN_BIT_AND) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *rhs = equality(p);
-        ASTNodeClike *bin = newASTNodeClike(TCAST_BINOP, op);
-        setLeftClike(bin, node);
-        setRightClike(bin, rhs);
-        node = bin;
-    }
-    return node;
-}
-
-static ASTNodeClike* equality(ParserClike *p) {
-    ASTNodeClike *node = relational(p);
-    while (p->current.type == CLIKE_TOKEN_EQUAL_EQUAL || p->current.type == CLIKE_TOKEN_BANG_EQUAL) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *rhs = relational(p);
-        ASTNodeClike *bin = newASTNodeClike(TCAST_BINOP, op);
-        setLeftClike(bin, node);
-        setRightClike(bin, rhs);
-        node = bin;
-    }
-    return node;
-}
-
-static ASTNodeClike* relational(ParserClike *p) {
-    ASTNodeClike *node = shift(p);
-    while (p->current.type == CLIKE_TOKEN_LESS || p->current.type == CLIKE_TOKEN_LESS_EQUAL ||
-           p->current.type == CLIKE_TOKEN_GREATER || p->current.type == CLIKE_TOKEN_GREATER_EQUAL) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *rhs = shift(p);
-        ASTNodeClike *bin = newASTNodeClike(TCAST_BINOP, op);
-        setLeftClike(bin, node);
-        setRightClike(bin, rhs);
-        node = bin;
-    }
-    return node;
-}
-
-// Shift expressions: handles '<<' and '>>' with lower precedence than additive
-static ASTNodeClike* shift(ParserClike *p) {
-    ASTNodeClike *node = additive(p);
-    while (p->current.type == CLIKE_TOKEN_SHL || p->current.type == CLIKE_TOKEN_SHR) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *rhs = additive(p);
-        ASTNodeClike *bin = newASTNodeClike(TCAST_BINOP, op);
-        setLeftClike(bin, node);
-        setRightClike(bin, rhs);
-        node = bin;
-    }
-    return node;
-}
-
-static ASTNodeClike* additive(ParserClike *p) {
-    ASTNodeClike *node = term(p);
-    while (p->current.type == CLIKE_TOKEN_PLUS || p->current.type == CLIKE_TOKEN_MINUS) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *rhs = term(p);
-        ASTNodeClike *bin = newASTNodeClike(TCAST_BINOP, op);
-        setLeftClike(bin, node);
-        setRightClike(bin, rhs);
-        node = bin;
-    }
-    return node;
-}
-
-static ASTNodeClike* term(ParserClike *p) {
-    ASTNodeClike *node = unary(p);
-    while (p->current.type == CLIKE_TOKEN_STAR || p->current.type == CLIKE_TOKEN_SLASH || p->current.type == CLIKE_TOKEN_PERCENT) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *rhs = unary(p);
-        ASTNodeClike *bin = newASTNodeClike(TCAST_BINOP, op);
-        setLeftClike(bin, node);
-        setRightClike(bin, rhs);
-        node = bin;
-    }
-    return node;
-}
-
-static ASTNodeClike* unary(ParserClike *p) {
-    if (p->current.type == CLIKE_TOKEN_MINUS || p->current.type == CLIKE_TOKEN_BANG || p->current.type == CLIKE_TOKEN_TILDE) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *right = unary(p);
-        ASTNodeClike *node = newASTNodeClike(TCAST_UNOP, op);
-        setLeftClike(node, right);
-        return node;
-    }
-    if (p->current.type == CLIKE_TOKEN_STAR) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *right = unary(p);
-        ASTNodeClike *node = newASTNodeClike(TCAST_DEREF, op);
-        setLeftClike(node, right);
-        return node;
-    }
-    if (p->current.type == CLIKE_TOKEN_BIT_AND) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *right = unary(p);
-        ASTNodeClike *node = newASTNodeClike(TCAST_ADDR, op);
-        setLeftClike(node, right);
-        return node;
-    }
-    if (p->current.type == CLIKE_TOKEN_PLUS_PLUS || p->current.type == CLIKE_TOKEN_MINUS_MINUS) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *operand = unary(p);
-        ClikeToken oneTok = op; oneTok.type = CLIKE_TOKEN_NUMBER; oneTok.lexeme = "1"; oneTok.length = 1; oneTok.int_val = 1LL;
-        ASTNodeClike *one = newASTNodeClike(TCAST_NUMBER, oneTok);
-        one->var_type = TYPE_INT32;
-        ClikeToken opTok = op; opTok.type = (op.type == CLIKE_TOKEN_PLUS_PLUS) ? CLIKE_TOKEN_PLUS : CLIKE_TOKEN_MINUS; opTok.lexeme = (op.type == CLIKE_TOKEN_PLUS_PLUS)?"+":"-"; opTok.length = 1;
-        ASTNodeClike *bin = newASTNodeClike(TCAST_BINOP, opTok);
-        setLeftClike(bin, cloneASTClike(operand));
-        setRightClike(bin, one);
-        ClikeToken eqTok = op; eqTok.type = CLIKE_TOKEN_EQUAL; eqTok.lexeme = "="; eqTok.length = 1;
-        ASTNodeClike *assign = newASTNodeClike(TCAST_ASSIGN, eqTok);
-        setLeftClike(assign, operand);
-        setRightClike(assign, bin);
-        return assign;
-    }
-    if (p->current.type == CLIKE_TOKEN_SIZEOF) {
-        ClikeToken op = p->current; advanceParser(p);
-        ASTNodeClike *operand = NULL;
-        if (p->current.type == CLIKE_TOKEN_LPAREN) {
-            advanceParser(p);
-            if (isTypeToken(p->current.type)) {
-                ClikeToken type_tok = parseTypeToken(p);
-                expectToken(p, CLIKE_TOKEN_RPAREN, ")");
-                operand = newASTNodeClike(TCAST_IDENTIFIER, type_tok);
-                operand->var_type = clikeTokenTypeToVarType(type_tok.type);
-            } else {
-                operand = expression(p);
-                expectToken(p, CLIKE_TOKEN_RPAREN, ")");
-            }
-        } else {
-            operand = unary(p);
-        }
-        ASTNodeClike *node = newASTNodeClike(TCAST_SIZEOF, op);
-        setLeftClike(node, operand);
-        return node;
-    }
-    return factor(p);
-}
-
-static ASTNodeClike* factor(ParserClike *p) {
-    if (p->current.type == CLIKE_TOKEN_SPAWN) {
-        return clikeSpawnStatement(p);
-    }
-    if (matchToken(p, CLIKE_TOKEN_LPAREN)) {
-        if (isTypeToken(p->current.type)) {
-            ClikeToken type_tok = parseTypeToken(p);
-            expectToken(p, CLIKE_TOKEN_RPAREN, ")");
-            ASTNodeClike *expr = unary(p);
-            const char *fname = NULL;
-            switch (type_tok.type) {
-                case CLIKE_TOKEN_DOUBLE:
-                case CLIKE_TOKEN_FLOAT:
-                    fname = "real";
-                    break;
-                case CLIKE_TOKEN_INT:
-                case CLIKE_TOKEN_LONG:
-                case CLIKE_TOKEN_LONG_LONG:
-                case CLIKE_TOKEN_WORD:
-                case CLIKE_TOKEN_UINT8:
-                case CLIKE_TOKEN_UINT16:
-                case CLIKE_TOKEN_UINT32:
-                case CLIKE_TOKEN_UINT64:
-                    fname = "trunc";
-                    break;
-                case CLIKE_TOKEN_CHAR:
-                    fname = "chr";
-                    break;
-                default:
-                    break;
-            }
-            if (fname) {
-                ClikeToken callTok = type_tok;
-                callTok.type = CLIKE_TOKEN_IDENTIFIER;
-                callTok.lexeme = fname;
-                callTok.length = (int)strlen(fname);
-                ASTNodeClike *callNode = newASTNodeClike(TCAST_CALL, callTok);
-                addChildClike(callNode, expr);
-                return postfix(p, callNode);
-            }
-            return postfix(p, expr);
-        }
-        ASTNodeClike *expr = expression(p);
-        expectToken(p, CLIKE_TOKEN_RPAREN, ")");
-        return postfix(p, expr);
-    }
-    if (p->current.type == CLIKE_TOKEN_NUMBER || p->current.type == CLIKE_TOKEN_FLOAT_LITERAL || p->current.type == CLIKE_TOKEN_CHAR_LITERAL) {
-        ClikeToken num = p->current; advanceParser(p);
-        ASTNodeClike *n = newASTNodeClike(TCAST_NUMBER, num);
-        n->var_type = literalTokenToVarType(num.type);
-        return n;
-    }
-    if (p->current.type == CLIKE_TOKEN_STRING) {
-        ClikeToken str = parseStringLiteral(p);
-        ASTNodeClike *n = newASTNodeClike(TCAST_STRING, str);
-        n->var_type = inferClikeStringLiteralType(str.lexeme, (size_t)str.length);
-        return n;
-    }
-    if (p->current.type == CLIKE_TOKEN_IDENTIFIER) {
-        ClikeToken ident = p->current; advanceParser(p);
-        if (p->current.type == CLIKE_TOKEN_LPAREN) {
-            return call(p, ident);
-        }
-        ASTNodeClike *idNode = newASTNodeClike(TCAST_IDENTIFIER, ident);
-        return postfix(p, idNode);
-    }
-    fprintf(stderr, "Unexpected token %s at line %d\n", clikeTokenTypeToString(p->current.type), p->current.line);
-    advanceParser(p);
-    return newASTNodeClike(TCAST_NUMBER, p->current); // error node
-}
-
-static ASTNodeClike* postfix(ParserClike *p, ASTNodeClike *node) {
-    if (!node) return NULL;
-    while (1) {
-        if (p->current.type == CLIKE_TOKEN_LBRACKET) {
-            ClikeToken tok = p->current;
-            ASTNodeClike *access = newASTNodeClike(TCAST_ARRAY_ACCESS, tok);
-            setLeftClike(access, node);
-            do {
-                advanceParser(p);
-                ASTNodeClike *index = expression(p);
-                expectToken(p, CLIKE_TOKEN_RBRACKET, "]");
-                addChildClike(access, index);
-            } while (p->current.type == CLIKE_TOKEN_LBRACKET);
-            node = access;
-            continue;
-        }
-        if (p->current.type == CLIKE_TOKEN_ARROW) {
-            ClikeToken arrow = p->current; advanceParser(p);
-            ClikeToken field = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "field");
-            ASTNodeClike *fieldId = newASTNodeClike(TCAST_IDENTIFIER, field);
-            ASTNodeClike *member = newASTNodeClike(TCAST_MEMBER, arrow);
-            setLeftClike(member, node);
-            setRightClike(member, fieldId);
-            node = member;
-            while (p->current.type == CLIKE_TOKEN_LBRACKET) {
-                ClikeToken tok = p->current;
-                ASTNodeClike *access = newASTNodeClike(TCAST_ARRAY_ACCESS, tok);
-                setLeftClike(access, node);
-                do {
-                    advanceParser(p);
-                    ASTNodeClike *index = expression(p);
-                    expectToken(p, CLIKE_TOKEN_RBRACKET, "]");
-                    addChildClike(access, index);
-                } while (p->current.type == CLIKE_TOKEN_LBRACKET);
-                node = access;
-            }
-            continue;
-        }
-        if (p->current.type == CLIKE_TOKEN_DOT) {
-            ClikeToken dot = p->current; advanceParser(p);
-            ClikeToken field = p->current; expectToken(p, CLIKE_TOKEN_IDENTIFIER, "field");
-            ASTNodeClike *fieldId = newASTNodeClike(TCAST_IDENTIFIER, field);
-            ASTNodeClike *member = newASTNodeClike(TCAST_MEMBER, dot);
-            setLeftClike(member, node);
-            setRightClike(member, fieldId);
-            node = member;
-            while (p->current.type == CLIKE_TOKEN_LBRACKET) {
-                ClikeToken tok = p->current;
-                ASTNodeClike *access = newASTNodeClike(TCAST_ARRAY_ACCESS, tok);
-                setLeftClike(access, node);
-                do {
-                    advanceParser(p);
-                    ASTNodeClike *index = expression(p);
-                    expectToken(p, CLIKE_TOKEN_RBRACKET, "]");
-                    addChildClike(access, index);
-                } while (p->current.type == CLIKE_TOKEN_LBRACKET);
-                node = access;
-            }
-            continue;
-        }
-        break;
-    }
-    if (p->current.type == CLIKE_TOKEN_PLUS_PLUS || p->current.type == CLIKE_TOKEN_MINUS_MINUS) {
-        ClikeToken op = p->current; advanceParser(p);
-        ClikeToken oneTok = op; oneTok.type = CLIKE_TOKEN_NUMBER; oneTok.lexeme = "1"; oneTok.length = 1; oneTok.int_val = 1LL;
-        ASTNodeClike *one = newASTNodeClike(TCAST_NUMBER, oneTok);
-        one->var_type = TYPE_INT32;
-        ClikeToken opTok = op; opTok.type = (op.type == CLIKE_TOKEN_PLUS_PLUS)?CLIKE_TOKEN_PLUS:CLIKE_TOKEN_MINUS; opTok.lexeme = (op.type==CLIKE_TOKEN_PLUS_PLUS)?"+":"-"; opTok.length = 1;
-        ASTNodeClike *bin = newASTNodeClike(TCAST_BINOP, opTok);
-        setLeftClike(bin, cloneASTClike(node));
-        setRightClike(bin, one);
-        ClikeToken eqTok = op; eqTok.type = CLIKE_TOKEN_EQUAL; eqTok.lexeme = "="; eqTok.length = 1;
-        ASTNodeClike *assign = newASTNodeClike(TCAST_ASSIGN, eqTok);
-        setLeftClike(assign, node);
-        setRightClike(assign, bin);
-        node = assign;
-    }
-    return node;
-}
-
-static ASTNodeClike* call(ParserClike *p, ClikeToken ident) {
-    expectToken(p, CLIKE_TOKEN_LPAREN, "(");
-    ASTNodeClike *node = newASTNodeClike(TCAST_CALL, ident);
-    if (p->current.type != CLIKE_TOKEN_RPAREN) {
-        ASTNodeClike *arg = expression(p);
-        addChildClike(node, arg);
-        while (matchToken(p, CLIKE_TOKEN_COMMA)) {
-            ASTNodeClike *argn = expression(p);
-            addChildClike(node, argn);
-        }
-    }
-    expectToken(p, CLIKE_TOKEN_RPAREN, ")");
-    return node;
+    return p->program;
 }

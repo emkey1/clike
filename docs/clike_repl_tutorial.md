@@ -21,7 +21,7 @@ Launch the REPL:
 build/bin/clike-repl
 ```
 
-Each line you enter is wrapped in a minimal `int main()` function and executed immediately.
+Each line you enter is wrapped in a minimal `int main()` function and executed immediately, so a line cannot declare a function or import a file, and its variables are gone after it. A line that is an expression shows its value.
 
 ## Example usage
 
@@ -31,6 +31,10 @@ clike> printf("hello world\n");
 hello world
 clike> 2 + 2;
 4
+clike> 7.0 / 2;
+3.5
+clike> "abc" + "def";
+abcdef
 clike> int a; a = 100; int b; b = 33; printf("%d\n", a + b);
 133
 clike> 

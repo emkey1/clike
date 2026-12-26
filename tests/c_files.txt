@@ -1,0 +1,154 @@
+Programs of several files (see tools/c_programs.py).
+
+## import
+--- half.cl
+int half(int n) { return n / 2; }
+--- main.cl
+import "half.cl";
+int main() {
+  printf("%d\n", half(8));
+  return 0;
+}
+===
+4
+
+## #import
+--- half.cl
+int half(int n) { return n / 2; }
+--- main.cl
+#import "half.cl"
+int main() {
+  printf("%d\n", half(8));
+  return 0;
+}
+===
+4
+
+## two imports
+--- half.cl
+int half(int n) { return n / 2; }
+--- twice.cl
+int twice(int n) { return n * 2; }
+--- main.cl
+#import "half.cl"
+#import "twice.cl"
+int main() {
+  printf("%d %d\n", half(8), twice(8));
+  return 0;
+}
+===
+4 16
+
+## an import that imports
+--- half.cl
+int halves = 0;
+int half(int n) { halves++; return n / 2; }
+--- quarter.cl
+#import "half.cl"
+int quarter(int n) { return half(half(n)); }
+--- main.cl
+#import "quarter.cl"
+int main() {
+  printf("%d\n", quarter(8));
+  return 0;
+}
+===
+2
+
+## the same import twice
+--- half.cl
+int halves = 0;
+int half(int n) { halves++; return n / 2; }
+--- quarter.cl
+import "half.cl";
+int quarter(int n) { return half(half(n)); }
+--- main.cl
+#import "half.cl"
+import "quarter.cl";
+#import "half.cl"
+int main() {
+  printf("%d", quarter(half(16)));
+  printf(" %d\n", halves);
+  return 0;
+}
+===
+2 3
+
+## two imports that import each other
+--- even.cl
+#import "odd.cl"
+int even(int n) { return n == 0 ? 1 : odd(n - 1); }
+--- odd.cl
+#import "even.cl"
+int odd(int n) { return n == 0 ? 0 : even(n - 1); }
+--- main.cl
+#import "even.cl"
+int main() {
+  printf("%d %d\n", even(10), odd(10));
+  return 0;
+}
+===
+1 0
+
+## an import from the folder of the file that imports it
+--- maths/half.cl
+int half(int n) { return n / 2; }
+--- maths/quarter.cl
+#import "half.cl"
+int quarter(int n) { return half(half(n)); }
+--- main.cl
+#import "maths/quarter.cl"
+int main() {
+  printf("%d\n", quarter(8));
+  return 0;
+}
+===
+2
+
+## structs and variables of an import
+--- shapes.cl
+struct Point { int x; int y; };
+struct Point origin;
+const int kSides = 4;
+void move(struct Point* p, int dx) { p->x += dx; }
+--- main.cl
+#import "shapes.cl"
+int main() {
+  struct Point p;
+  p = origin;
+  move(&p, kSides);
+  move(&origin, 1);
+  printf("%d %d %d\n", p.x, p.y, origin.x);
+  return 0;
+}
+===
+4 0 1
+
+## include
+--- half.cl
+int half(int n) { return n / 2; }
+--- main.cl
+#include "half.cl"
+#include <stdio.h>
+int main() {
+  printf("%d\n", half(8));
+  return 0;
+}
+===
+4
+
+## a file included twice behind a guard
+--- half.cl
+#ifndef HALF_CL
+#define HALF_CL
+int half(int n) { return n / 2; }
+#endif
+--- main.cl
+#include "half.cl"
+#include "half.cl"
+int main() {
+  printf("%d\n", half(8));
+  return 0;
+}
+===
+4

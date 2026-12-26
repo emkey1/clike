@@ -5,34 +5,26 @@
 #include "clike/ast.h"
 #include "core/globals.h"
 
-// Forward declaration of core AST for struct type metadata
-typedef struct AST AST;
-
 typedef struct {
     ClikeLexer lexer;
     ClikeToken current;
     ClikeToken next;
-    char **imports;
-    int import_count;
-    int import_capacity;
+    bool failed;            // A syntax error was found and printed: the tree is not complete
+    int long_string;        // The line of the string just passed if it runs over a line end, or 0
+    ASTNodeClike *program;  // The tree being built; a struct defined inside a function goes here too
 } ParserClike;
 
 void initParserClike(ParserClike *parser, const char *source);
 void freeParserClike(ParserClike *parser);
+// The tree points into the source, which has to outlive it. The first syntax error ends the parse.
 ASTNodeClike* parseProgramClike(ParserClike *parser);
-ASTNodeClike* clikeSpawnStatement(ParserClike *p);
-ASTNodeClike* clikeJoinStatement(ParserClike *p);
-void clikeResetParserState(void);
 
-extern PSCAL_THREAD_LOCAL char **clike_imports;
-extern PSCAL_THREAD_LOCAL int clike_import_count;
-
-// Struct type registration and lookup
-AST* clikeLookupStruct(const char *name);
-void clikeRegisterStruct(const char *name, AST *ast);
+// The struct called `name`; with `create`, one without a definition when there is none yet.
+ClikeStruct *clikeStructByName(const char *name, int length, bool create);
+ClikeStruct *clikeStructList(void);
+struct AST *clikeLookupStruct(const char *name);
 void clikeFreeStructs(void);
 
 VarType clikeTokenTypeToVarType(ClikeTokenType t);
-const char* clikeTokenTypeToTypeName(ClikeTokenType t);
 
 #endif

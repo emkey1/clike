@@ -12,6 +12,7 @@
 #include "clike/semantics.h"
 #include "clike/opt.h"
 #include "clike/preproc.h"
+#include "clike/state.h"
 #include "vm/vm.h"
 #include "core/cache.h"
 #include "core/utils.h"
@@ -61,99 +62,59 @@ int clike_repl_main(void) {
         char *src = (char*)malloc(len);
         snprintf(src, len, "%s%s%s", prefix, line, suffix);
 
-        const char *defines[1];
-        int define_count = 0;
-#ifdef SDL
-        defines[define_count++] = "SDL_ENABLED";
-#endif
-        char *pre_src = clikePreprocess(src, NULL, defines, define_count);
+        char *pre_src = clikePreprocess(src, NULL);
 
         ParserClike parser; initParserClike(&parser, pre_src ? pre_src : src);
         ASTNodeClike *prog = parseProgramClike(&parser);
         freeParserClike(&parser);
 
         /*
-         * If the user entered a simple expression (rather than a function
-         * call or statement), automatically wrap it in a printf so that the
-         * REPL echoes the result. This mimics the behaviour documented in the
-         * tutorial where entering `2 + 2;` prints `4`.
+         * An expression on its own (2 + 2;) is printed, by wrapping it in a printf whose format is
+         * chosen once its type is known.
          */
-        if (prog && prog->child_count == 1) {
-            ASTNodeClike *fn = prog->children[0];
-            if (fn->type == TCAST_FUN_DECL && fn->right && fn->right->child_count >= 1) {
-                ASTNodeClike *stmt = fn->right->children[0];
-                /* The final statement is the implicit 'return 0;' appended above. */
-                ASTNodeClike *last = fn->right->children[fn->right->child_count - 1];
-                if (last->type == TCAST_RETURN && stmt->type == TCAST_EXPR_STMT && stmt->left && stmt->left->type != TCAST_CALL) {
-                    ASTNodeClike *expr = stmt->left;
-
-                    ClikeToken printfTok = {0};
-                    printfTok.type = CLIKE_TOKEN_IDENTIFIER;
-                    printfTok.lexeme = "printf";
-                    printfTok.length = 6;
-                    printfTok.line = expr->token.line;
-                    printfTok.column = expr->token.column;
-
-                    ClikeToken fmtTok = {0};
-                    fmtTok.type = CLIKE_TOKEN_STRING;
-                    fmtTok.lexeme = "%lld\n";
-                    fmtTok.length = 5;
-                    fmtTok.line = expr->token.line;
-                    fmtTok.column = expr->token.column;
-
-                    ASTNodeClike *call = newASTNodeClike(TCAST_CALL, printfTok);
-                    ASTNodeClike *fmtNode = newASTNodeClike(TCAST_STRING, fmtTok);
-                    addChildClike(call, fmtNode);
-                    addChildClike(call, expr);
-                    setLeftClike(stmt, call);
-                }
+        ASTNodeClike *echoed = NULL, *format = NULL;
+        ASTNodeClike *body = prog->child_count == 1 && prog->children[0]->type == TCAST_FUN_DECL ? prog->children[0]->right : NULL;
+        if (body && body->child_count >= 1) {
+            ASTNodeClike *stmt = body->children[0];
+            /* The final statement is the implicit 'return 0;' appended above. */
+            ASTNodeClike *last = body->children[body->child_count - 1];
+            if (last->type == TCAST_RETURN && stmt->type == TCAST_EXPR_STMT && stmt->left && stmt->left->type != TCAST_CALL) {
+                echoed = stmt->left;
+                ClikeToken name = echoed->token;
+                name.type = CLIKE_TOKEN_IDENTIFIER;
+                name.lexeme = "printf";
+                name.length = 6;
+                ClikeToken text = echoed->token;
+                text.type = CLIKE_TOKEN_STRING;
+                text.lexeme = "%lld\n";
+                text.length = 5;
+                ASTNodeClike *call = newASTNodeClike(TCAST_CALL, name);
+                format = newASTNodeClike(TCAST_STRING, text);
+                clikeSetType(format, clikeScalar(TYPE_UNICODE_STRING));
+                addChildClike(call, format);
+                addChildClike(call, echoed);
+                setLeftClike(stmt, call);
             }
         }
 
-        if (!verifyASTClikeLinks(prog, NULL)) {
-            fprintf(stderr, "AST verification failed after parsing.\n");
-            freeASTClike(prog);
-            clikeFreeStructs();
-            free(src);
-            for (int i = 0; i < clike_import_count; ++i) free(clike_imports[i]);
-            free(clike_imports); clike_imports = NULL; clike_import_count = 0;
-            CLIKE_REPL_RETURN(EXIT_FAILURE);
-        }
-        initSymbolSystemClike();
-        clikeRegisterBuiltins();
-        analyzeSemanticsClike(prog, NULL);
-
-        if (!verifyASTClikeLinks(prog, NULL)) {
-            fprintf(stderr, "AST verification failed after semantic analysis.\n");
-            freeASTClike(prog);
-            clikeFreeStructs();
-            free(src);
-            if (globalSymbols) freeHashTable(globalSymbols);
-            if (constGlobalSymbols) freeHashTable(constGlobalSymbols);
-            if (procedure_table) freeHashTable(procedure_table);
-            for (int i = 0; i < clike_import_count; ++i) free(clike_imports[i]);
-            free(clike_imports); clike_imports = NULL; clike_import_count = 0;
-            CLIKE_REPL_RETURN(EXIT_FAILURE);
-        }
-        prog = optimizeClikeAST(prog);
-
-        if (!verifyASTClikeLinks(prog, NULL)) {
-            fprintf(stderr, "AST verification failed after optimization.\n");
-            freeASTClike(prog);
-            clikeFreeStructs();
-            free(src);
-            if (globalSymbols) freeHashTable(globalSymbols);
-            if (constGlobalSymbols) freeHashTable(constGlobalSymbols);
-            if (procedure_table) freeHashTable(procedure_table);
-            for (int i = 0; i < clike_import_count; ++i) free(clike_imports[i]);
-            free(clike_imports); clike_imports = NULL; clike_import_count = 0;
-            CLIKE_REPL_RETURN(EXIT_FAILURE);
+        if (clike_error_count == 0) {
+            initSymbolSystemClike();
+            clikeRegisterBuiltins();
+            analyzeSemanticsClike(prog, NULL);
         }
         if (clike_error_count == 0) {
+            if (echoed && (clikeIsReal(&echoed->ctype) || clikeIsText(&echoed->ctype) || clikeIsCharPointer(&echoed->ctype))) {
+                format->token.lexeme = clikeIsReal(&echoed->ctype) ? "%g\n" : "%s\n";
+                format->token.length = 3;
+            }
+            prog = optimizeClikeAST(prog);
             BytecodeChunk chunk; initBytecodeChunk(&chunk);
             AST *shared_ast = translateClikeToShared(prog);
-            annotateTypes(shared_ast, NULL, shared_ast);
-            bool compiled_ok = compileASTToBytecode(shared_ast, &chunk);
+            bool compiled_ok = false;
+            if (shared_ast) {
+                annotateTypes(shared_ast, NULL, shared_ast);
+                compiled_ok = compileASTToBytecode(shared_ast, &chunk);
+            }
             // VM 2.0 Phase 2b (plan §5.7): the REPL never caches bytecode,
             // so there's no save-before-link ordering concern here -- just
             // link right after compiling, before execution.
@@ -168,18 +129,12 @@ int clike_repl_main(void) {
                 freeVM(&vm);
             }
             freeBytecodeChunk(&chunk);
+            freeAST(shared_ast);
         }
         freeASTClike(prog);
-        clikeFreeStructs();
-        if (pre_src) free(pre_src);
+        free(pre_src);
         free(src);
-        if (globalSymbols) freeHashTable(globalSymbols);
-        if (constGlobalSymbols) freeHashTable(constGlobalSymbols);
-        if (procedure_table) freeHashTable(procedure_table);
-        for (int i = 0; i < clike_import_count; ++i) free(clike_imports[i]);
-        free(clike_imports); clike_imports = NULL; clike_import_count = 0;
-        clike_error_count = 0;
-        clike_warning_count = 0;
+        clikeInvalidateGlobalState();
     }
     CLIKE_REPL_RETURN(EXIT_SUCCESS);
 }

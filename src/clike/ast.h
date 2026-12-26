@@ -37,27 +37,70 @@ typedef enum {
     TCAST_CALL,
     TCAST_STRUCT_DECL,
     TCAST_THREAD_SPAWN,
-    TCAST_THREAD_JOIN
+    TCAST_THREAD_JOIN,
+    TCAST_CAST,        // left = operand, ctype = the type it is converted to
+    TCAST_IMPORT       // token = the path of an imported file
 } ASTNodeTypeClike;
+
+#define CLIKE_MAX_DIMS 8
+
+typedef struct ClikeStruct ClikeStruct;
+
+// A C type: a value, an array of values, a pointer to a value or to a whole array, or an array of
+// pointers.
+typedef struct ClikeType {
+    VarType base;          // TYPE_UNKNOWN: not worked out yet
+    ClikeStruct *record;   // base is TYPE_RECORD
+    bool pointer;          // A pointer to base; with dims, an array of pointers
+    bool whole;            // A pointer to a whole array: &arr, or a parameter with two dimensions
+    bool const_target;     // const char *p: what it points at is read only
+    int dims;
+    int dim[CLIKE_MAX_DIMS]; // 0: known only when the program runs
+} ClikeType;
 
 typedef struct ASTNodeClike {
     ASTNodeTypeClike type;
-    ClikeToken token; // For identifier or operator token
-    VarType var_type; // Inferred or declared type
-    int is_array;           // Non-zero if this declaration is an array
-    int array_size;         // Size of array for single-dimensional arrays
-    int *array_dims;        // Sizes for each dimension in multi-dimensional arrays
-    struct ASTNodeClike **array_dim_exprs; // Expressions for dimension sizes (optional)
-    int dim_count;          // Number of dimensions if this node represents an array
-    VarType element_type;   // Element type if this node represents an array
+    ClikeToken token;       // For identifier or operator token
+    VarType var_type;       // What the VM calls the type (clikeTypeVar of ctype)
+    ClikeType ctype;        // Declared or worked out type
+    struct ASTNodeClike *decl;      // The declaration an identifier, a field or a call names (not owned)
+    struct ASTNodeClike **array_dim_exprs; // A declaration's dimensions as written; NULL for `[]`
+    int dim_count;          // How many there are
     int is_const;           // Non-zero if this declaration is const-qualified
+    bool value_before;      // x++: the assignment's value is what x held before
+    int name_tag;           // Not 0: written name__c<tag> for the VM, which ignores case (semantics.c)
+    bool checked;           // A function whose parameters' types are worked out (semantics.c)
+    bool changed;           // A variable that is assigned to; a function whose address is used
+    bool has_value;         // A const whose value the compiler knows
+    long long value;
+    char *text;             // A string's characters, its escapes done (owned; token.lexeme points here)
     struct ASTNodeClike *left;
     struct ASTNodeClike *right;
     struct ASTNodeClike *third; // else branch or additional pointer
     struct ASTNodeClike **children;
     int child_count;
+    int child_capacity;
     struct ASTNodeClike *parent;
 } ASTNodeClike;
+
+struct AST;
+
+struct ClikeStruct {
+    char *name;
+    ASTNodeClike *decl;     // The TCAST_STRUCT_DECL, whose children are its fields; NULL until defined
+    struct AST *record;     // The VM's record type (translate.c)
+    bool checked;
+    bool checking;
+    struct ClikeStruct *next;
+};
+
+ClikeType clikeScalar(VarType base);
+ClikeType clikePointerTo(ClikeType target);
+VarType clikeTypeVar(const ClikeType *type);
+bool clikeSameType(const ClikeType *a, const ClikeType *b);
+void clikeSetType(ASTNodeClike *node, ClikeType type);
+// The type as a program would write it, for messages.
+const char *clikeTypeName(const ClikeType *type, char *buffer, size_t size);
 
 ASTNodeClike *newASTNodeClike(ASTNodeTypeClike type, ClikeToken token);
 ASTNodeClike *cloneASTClike(ASTNodeClike *node);
