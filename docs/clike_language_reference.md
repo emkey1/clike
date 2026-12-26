@@ -296,6 +296,8 @@ Strings are edited with functions that return a new string; positions count from
 | `strinsert(s, pos, t)` | `s` with `t` put before position `pos` (past the end appends) |
 | `strdelete(s, pos, n)` | `s` without the `n` characters from position `pos` |
 
+`readln(x)` reads one line of standard input into its variables, as many as there are: a `str` takes the rest of the line as it is, blanks included, and a number the next one on the line. With a `text` file first, as in `readln(f, s)`, it reads from that file. `scanf(x)` does the same and skips the blanks before a word. `eof()` is true at the end of standard input, and `eof(f)` at the end of a file.
+
 `getenv(name)` reads an environment variable and `realtimeclock()` gives the time in seconds, for measuring how long something takes.
 
 `systeminfo()` describes the machine as `key=value` lines: the OS and architecture, CPU counts, kinds and speeds, memory, NUMA nodes and GPUs. `systeminfo("cpu.logical")` returns one value as a string, `""` for a key the machine does not have, so a program can size its work to the machine. The keys are listed in pscal-core's `docs/pscal_vm_builtins.md`, and `examples/base/SystemInfoDemo` turns them into a work plan. `--deny sys` refuses it.

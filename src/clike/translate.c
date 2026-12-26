@@ -855,7 +855,7 @@ static AST *xBuiltinCall(ASTNodeClike *n) {
     char name[MAX_SYMBOL_LENGTH];
     int line = n->token.line;
     snprintf(name, sizeof(name), "%.*s", n->token.length, n->token.lexeme);
-    // scanf(x) reads a line's values into its variables, as readln does
+    // scanf(x) reads a line's values into its variables, as readln does, and skips the blanks before a word
     bool scan = strcasecmp(name, "scanf") == 0;
     if (scan && n->child_count > 0 && n->children[0]->type == TCAST_STRING) {
         unsupported(&n->token, "scanf takes no format here: write scanf(x) or scanf(x, y), and the variables' types say what is read");
@@ -863,7 +863,7 @@ static AST *xBuiltinCall(ASTNodeClike *n) {
     }
     bool sets_first = NAME_IN(name, kSetsFirst);
     bool chars = NAME_IN(name, kTakesChars);
-    AST *result = mk(AST_PROCEDURE_CALL, TOKEN_IDENTIFIER, scan ? "readln" : clikeCanonicalBuiltinName(name), line);
+    AST *result = mk(AST_PROCEDURE_CALL, TOKEN_IDENTIFIER, scan ? "__scanf" : clikeCanonicalBuiltinName(name), line);
     for (int i = 0; i < n->child_count; i++) {
         ASTNodeClike *arg = n->children[i];
         AST *x;
