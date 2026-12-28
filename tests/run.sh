@@ -12,7 +12,7 @@ EX_DIR="$(cd "$SCRIPT_DIR/../examples" && pwd)"
 BUILD_DIR="$SCRIPT_DIR/../build"
 CLIKE_BIN="${CLIKE_BIN:-$BUILD_DIR/clike}"
 CLIKE_ARGS=(--no-cache)
-RUNNER_PY="$TESTS_DIR/tools/run_with_timeout.py"
+RUNNER="$TESTS_DIR/tools/run_with_timeout.pl"
 TEST_TIMEOUT="${TEST_TIMEOUT:-25}"
 
 USE_TIMEOUT_RUNNER=1
@@ -27,7 +27,7 @@ harness_init
 
 run_clike_command() {
     if [ "$USE_TIMEOUT_RUNNER" = "1" ]; then
-        python3 "$RUNNER_PY" --timeout "$TEST_TIMEOUT" "$CLIKE_BIN" "${CLIKE_ARGS[@]}" "$@"
+        perl "$RUNNER" "$TEST_TIMEOUT" "$CLIKE_BIN" "${CLIKE_ARGS[@]}" "$@"
     else
         "$CLIKE_BIN" "${CLIKE_ARGS[@]}" "$@"
     fi
