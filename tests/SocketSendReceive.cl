@@ -1,8 +1,9 @@
 int ready = 0;
+int port = 54322; // or the first free one after it
 
 void server() {
   int srv = socketcreate(0);
-  socketbind(srv, 54322);
+  while (socketbind(srv, port) != 0 && port < 54522) port = port + 1;
   socketlisten(srv, 1);
   ready = 1;
   int conn = socketaccept(srv);
@@ -18,7 +19,7 @@ int main() {
   while (!ready)
     delay(10);
   int s = socketcreate(0);
-  socketconnect(s, "127.0.0.1", 54322);
+  socketconnect(s, "127.0.0.1", port);
   socketsend(s, "hi");
   mstream resp = socketreceive(s, 1024);
   printf("%s\n", mstreambuffer(resp));

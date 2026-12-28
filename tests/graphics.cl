@@ -16,6 +16,9 @@ int main() {
     putpixel(5, 5);
     drawline(0, 0, w, h);
     drawrect(w / 4, h / 4, w * 3 / 4, h * 3 / 4);
+    setalphablend(1); // CLike has no boolean.
+    fillrect(w / 3, h / 3, w * 2 / 3, h * 2 / 3);
+    setalphablend(0);
     updatescreen();
     graphloop(10);
 

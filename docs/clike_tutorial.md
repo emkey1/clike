@@ -194,7 +194,8 @@ The VM also exposes thin wrappers over BSD sockets:
 - `socketconnect(s, host, port)` – connect to a remote host/port.
 - `socketbind(s, port)`, `socketlisten(s, backlog)`, `socketaccept(s)` – server helpers.
 - `socketsend(s, data)` and `socketreceive(s, maxlen)` – send or receive strings or memory streams.
-- `socketsetblocking(s, bool)` toggles blocking mode; `socketpoll(s, timeout_ms, flags)` polls for read (`1`) or write (`2`).
+- `socketsetblocking(s, on)` lets calls on the socket wait (`1`) or return at once (`0`), with `-1` or an empty
+  stream and no error if there is nothing yet; `socketpoll(s, timeout_ms, flags)` polls for read (`1`) or write (`2`).
 - `socketlasterror()` returns the last error code and `dnslookup(host)` resolves hostnames.
 
 See `Examples/clike/base/SocketEchoDemo` for a complete echo server/client demo.

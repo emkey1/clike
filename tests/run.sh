@@ -361,15 +361,19 @@ run_clike_fixture() {
         fi
     fi
 
-    # These two fixtures exercise curl-based networking (httpsession/dnslookup)
-    # via in-memory data: URLs, so they have no .net server marker, yet a build
-    # without libcurl cannot run them. UnicodeBuiltinText additionally uses the
-    # SQLite builtins. Gate them on the detected capabilities so a minimal build
-    # skips cleanly while a full build still runs them.
-    if [ "$test_name" = "HttpFetchDataURL" ] && [ "$CLIKE_NET_AVAILABLE" -ne 1 ]; then
-        harness_report SKIP "clike_${test_name}" "CLike fixture $test_name" "libcurl networking unavailable"
-        return
-    fi
+    # These fixtures use the networking builtins (httpsession/dnslookup via
+    # in-memory data: URLs, a loopback socket), so they have no .net server marker,
+    # yet a build without libcurl cannot run them. UnicodeBuiltinText additionally
+    # uses the SQLite builtins. Gate them on the detected capabilities so a minimal
+    # build skips cleanly while a full build still runs them.
+    case "$test_name" in
+        HttpFetchDataURL|SocketSetBlocking)
+            if [ "$CLIKE_NET_AVAILABLE" -ne 1 ]; then
+                harness_report SKIP "clike_${test_name}" "CLike fixture $test_name" "libcurl networking unavailable"
+                return
+            fi
+            ;;
+    esac
     if [ "$test_name" = "UnicodeBuiltinText" ]; then
         if [ "$CLIKE_NET_AVAILABLE" -ne 1 ]; then
             harness_report SKIP "clike_${test_name}" "CLike fixture $test_name" "libcurl networking unavailable"
