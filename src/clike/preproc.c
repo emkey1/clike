@@ -1,7 +1,9 @@
 #include "clike/preproc.h"
 #include "clike/errors.h"
 #include "core/preproc.h"
+#include "core/utils.h"
 #include <ctype.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,35 +72,6 @@ static char* duplicateDirname(const char *path) {
     memcpy(dir, path, len);
     dir[len] = '\0';
     return dir;
-}
-
-static char* loadFileText(const char *path) {
-    if (!path) return NULL;
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        return NULL;
-    }
-    long len = ftell(f);
-    if (len < 0) {
-        fclose(f);
-        return NULL;
-    }
-    rewind(f);
-    char *buf = (char *)malloc((size_t)len + 1);
-    if (!buf) {
-        fclose(f);
-        return NULL;
-    }
-    size_t read = fread(buf, 1, (size_t)len, f);
-    fclose(f);
-    if (read != (size_t)len) {
-        free(buf);
-        return NULL;
-    }
-    buf[len] = '\0';
-    return buf;
 }
 
 #define MAX_INCLUDE_DEPTH 32
@@ -220,9 +193,9 @@ static void includeFile(Preprocessor *pp, const char *arg, const char *dir, cons
     if (!name) return;
     name[length - 2] = '\0';
     char *full = name[0] == '/' ? strdup(name) : joinPath(dir ? dir : ".", name);
-    char *text = full ? loadFileText(full) : NULL;
+    char *text = full ? pscalReadTextFile(full, NULL) : NULL;
     if (!text) {
-        fprintf(stderr, "Include error: could not open '%s'\n", full ? full : name);
+        fprintf(stderr, "Include error: could not open '%s': %s\n", full ? full : name, strerror(errno));
         clike_error_count++;
     } else {
         noteIncludedFile(full);

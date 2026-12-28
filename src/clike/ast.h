@@ -3,6 +3,7 @@
 
 #include "clike/lexer.h"
 #include "core/types.h"
+#include "common/stack_guard.h"
 #include <stdio.h>
 #include <stdbool.h>
 
@@ -80,6 +81,7 @@ typedef struct ASTNodeClike {
     struct ASTNodeClike **children;
     int child_count;
     int child_capacity;
+    int depth;              // Levels of tree from here down; kept by the setters
     struct ASTNodeClike *parent;
 } ASTNodeClike;
 
@@ -91,6 +93,7 @@ struct ClikeStruct {
     struct AST *record;     // The VM's record type (translate.c)
     bool checked;
     bool checking;
+    int levels;             // How many structs it holds inside each other, itself included
     struct ClikeStruct *next;
 };
 
@@ -108,9 +111,19 @@ void addChildClike(ASTNodeClike *parent, ASTNodeClike *child);
 void setLeftClike(ASTNodeClike *parent, ASTNodeClike *child);
 void setRightClike(ASTNodeClike *parent, ASTNodeClike *child);
 void setThirdClike(ASTNodeClike *parent, ASTNodeClike *child);
+// The setters keep a tree within pscalTreeDepthLimit() levels, as those of the VM's tree do
+// (ast/ast.h): a child that would make it deeper is left out. True for a parsed tree that has more
+// than half of that, or had a part left out: `at` is the token that is one level too deep.
+bool clikeTooDeep(ASTNodeClike *root, ClikeToken *at);
+void clikeForgetTooDeep(void);
+// Asked first by every function that walks a tree by calling itself, as astNoRoomFor() is: true when
+// this thread's stack has no room left to go into `node`. The code generator reports the line.
+bool clikeHadNoRoomFor(const ASTNodeClike *node);
+static inline bool clikeNoRoomFor(const ASTNodeClike *node) {
+    return pscalStackLow() && clikeHadNoRoomFor(node);
+}
 bool verifyASTClikeLinks(ASTNodeClike *node, ASTNodeClike *expectedParent);
 void freeASTClike(ASTNodeClike *node);
-void dumpASTClikeJSON(ASTNodeClike *node, FILE *out);
 const char *clikeNodeTypeToString(ASTNodeTypeClike type);
 
 // Threading helpers

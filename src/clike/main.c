@@ -7,6 +7,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -89,21 +90,14 @@ static PSCAL_THREAD_LOCAL VM *g_sigint_vm = NULL;
 
 static void clikeHandleSigint(int signo) {
     (void)signo;
-    if (g_sigint_vm) {
-        g_sigint_vm->abort_requested = true;
-        g_sigint_vm->exit_requested = true;
-        g_sigint_vm->ended_by_interrupt = true;
-    }
+    vmInterruptFromHandler(g_sigint_vm);
 }
 
 static void clikeInstallSigint(void) {
 #if defined(PSCAL_TARGET_IOS)
-    /* The shell owns SIGINT centrally on iOS: it stays BLOCKED on every thread
-     * and a foreground Ctrl-C is consumed by the tool-runner (sigwait catcher
-     * -> SIGUSR1 worker poke -> siglongjmp; plus the VM abort flag this VM
-     * polls). Unblocking SIGINT or installing a competing per-frontend handler
-     * here reopened the race that left SIGINT at SIG_DFL and killed the whole
-     * shell, so this is a deliberate no-op. */
+    /* In the app SIGINT stays blocked on every thread and waits on the program's task, where the VM
+     * finds it. Unblocking it or installing a handler here once left it at SIG_DFL, and it ended the
+     * whole app. */
     (void)clikeHandleSigint;
 #else
     sigset_t set;
@@ -179,7 +173,7 @@ static bool exploreHasText(const ASTNodeClike *node) {
 }
 
 static void exploreNode(const ASTNodeClike *node, const char *role) {
-    if (!node) return;
+    if (!node || clikeNoRoomFor(node)) return;
     const char *type = node->var_type == TYPE_UNKNOWN || node->var_type == TYPE_VOID ? NULL : varTypeToString(node->var_type);
     const char *text = exploreHasText(node) ? node->token.lexeme : NULL;
     size_t length = text ? (size_t)node->token.length : 0;
@@ -380,19 +374,11 @@ int clike_main(int argc, char **argv) {
         }
     }
 
-    FILE *f = fopen(path, "rb");
-    if (!f) { perror("open"); CLIKE_RETURN(EXIT_FAILURE); }
-    fseek(f, 0, SEEK_END); long len = ftell(f); rewind(f);
-    char *src = (char*)malloc(len + 1);
-    if (!src) { fclose(f); CLIKE_RETURN(EXIT_FAILURE); }
-    size_t bytes_read = fread(src,1,len,f);
-    if (bytes_read != (size_t)len) {
-        fprintf(stderr, "Error reading source file '%s'\n", path);
-        free(src);
-        fclose(f);
+    char *src = pscalReadTextFile(path, NULL);
+    if (!src) {
+        fprintf(stderr, "clike: %s: %s\n", path, strerror(errno));
         CLIKE_RETURN(EXIT_FAILURE);
     }
-    src[len]='\0'; fclose(f);
 
     ClikeProgram program = {.source = src};
     program.text = clikePreprocess(src, path);
@@ -439,13 +425,6 @@ int clike_main(int argc, char **argv) {
     CLIKE_VERIFY("parsing");
     CLIKE_STOP_ON_ERRORS();
 
-    if (dump_ast_json_flag) {
-        fprintf(stderr, "--- Dumping AST to JSON (stdout) ---\n");
-        dumpASTClikeJSON(program.tree, stdout);
-        fprintf(stderr, "\n--- AST JSON Dump Complete (stderr print)---\n");
-        CLIKE_DONE(EXIT_SUCCESS);
-    }
-
     if (clike_params_start < argc) {
         gParamCount = argc - clike_params_start;
         gParamValues = &argv[clike_params_start];
@@ -462,7 +441,7 @@ int clike_main(int argc, char **argv) {
     }
     CLIKE_STOP_ON_ERRORS();
     // A module on its own can only be looked at
-    if (!dump_bytecode_only_flag && !pscalExploreActive() && !clikeFindMain(program.tree)) {
+    if (!dump_bytecode_only_flag && !dump_ast_json_flag && !pscalExploreActive() && !clikeFindMain(program.tree)) {
         fprintf(stderr, "Type error: the program has no function main\n");
         clike_error_count++;
         CLIKE_STOP_ON_ERRORS();
@@ -475,13 +454,12 @@ int clike_main(int argc, char **argv) {
     // A cached program needs its struct types as well.
     clikeRegisterStructTypes();
     listFiles(&program);
-    BytecodeChunk chunk;
-    initBytecodeChunk(&chunk);
+    BytecodeChunk* chunk = newBytecodeChunk();
     bool used_cache = false;
     // A cached chunk comes back already linked; an emitted file must be pre-link.
-    bool skip_cache_load = no_cache_flag || emit_bytecode_path || bundle_out;
+    bool skip_cache_load = no_cache_flag || emit_bytecode_path || bundle_out || dump_ast_json_flag;
     if (!skip_cache_load) {
-        used_cache = loadBytecodeFromCache(path, kClikeCompilerId, argv[0], program.files, program.file_count, &chunk);
+        used_cache = loadBytecodeFromCache(path, kClikeCompilerId, argv[0], program.files, program.file_count, chunk);
     }
     if (verbose_flag && !skip_cache_load && !used_cache) {
         fprintf(stderr, "Cache miss: %s\n", pscalCacheLastLoadError());
@@ -489,28 +467,35 @@ int clike_main(int argc, char **argv) {
     if (!used_cache) {
         program.shared = translateClikeToShared(program.tree);
         if (!program.shared) {
-            freeBytecodeChunk(&chunk);
+            deleteBytecodeChunk(chunk);
             CLIKE_STOP_ON_ERRORS();
             CLIKE_DONE(EXIT_FAILURE);
         }
         annotateTypes(program.shared, NULL, program.shared);
         pscalExploreTree("shared", program.shared);
-        if (!compileASTToBytecode(program.shared, &chunk)) {
+        if (dump_ast_json_flag) {
+            fprintf(stderr, "--- Dumping AST to JSON (stdout) ---\n");
+            dumpASTJSON(program.shared, stdout);
+            fprintf(stderr, "\n--- AST JSON Dump Complete (stderr print)---\n");
+            deleteBytecodeChunk(chunk);
+            CLIKE_DONE(EXIT_SUCCESS);
+        }
+        if (!compileASTToBytecode(program.shared, chunk)) {
             fprintf(stderr, "Compilation failed with errors. Program not executed.\n");
-            freeBytecodeChunk(&chunk);
+            deleteBytecodeChunk(chunk);
             CLIKE_DONE(EXIT_FAILURE);
         }
         if (!no_cache_flag) {
-            saveBytecodeToCacheWithDependencies(path, kClikeCompilerId, program.files, program.file_count, &chunk);
+            saveBytecodeToCacheWithDependencies(path, kClikeCompilerId, program.files, program.file_count, chunk);
         }
         // Written pre-link, like the cache: loadBytecodeFromFile() links once itself.
         if (emit_bytecode_path || bundle_out) {
             bool saved = true;
-            if (emit_bytecode_path && !saveBytecodeToFile(emit_bytecode_path, path, &chunk)) {
+            if (emit_bytecode_path && !saveBytecodeToFile(emit_bytecode_path, path, chunk)) {
                 fprintf(stderr, "Failed to write bytecode to %s\n", emit_bytecode_path);
                 saved = false;
             }
-            if (bundle_out && !pscalBundleWrite(bundle_out, path, &chunk, NULL, 0)) {
+            if (bundle_out && !pscalBundleWrite(bundle_out, path, chunk, NULL, 0)) {
                 saved = false;
             } else if (bundle_out && build_flag) {
                 /* --build: link as loading the bundle will, translate, compile, append. */
@@ -518,17 +503,17 @@ int clike_main(int argc, char **argv) {
                 if (gPscalOptDisabled) {
                     fprintf(stderr, "--build: -O0 is not supported yet; use --bundle\n");
                     saved = false;
-                } else if (!pscalLinkGlobalSlots(&chunk, link_err, sizeof(link_err))) {
+                } else if (!pscalLinkGlobalSlots(chunk, link_err, sizeof(link_err))) {
                     fprintf(stderr, "--build: failed to link global slots: %s\n", link_err);
                     saved = false;
                 } else {
-                    saved = vmNativeBuildLibrary(&chunk, procedure_table, verbose_flag != 0, lib, sizeof(lib)) &&
+                    saved = vmNativeBuildLibrary(chunk, procedure_table, verbose_flag != 0, lib, sizeof(lib)) &&
                             pscalBundleAttachNative(bundle_out, lib);
                 }
                 if (!saved) unlink(bundle_out);
             }
             free(bundle_default_out);
-            freeBytecodeChunk(&chunk);
+            deleteBytecodeChunk(chunk);
             CLIKE_DONE(saved ? EXIT_SUCCESS : EXIT_FAILURE);
         }
         // VM 2.0 Phase 2b (plan §5.7): link AFTER saving to cache, never
@@ -536,20 +521,20 @@ int clike_main(int argc, char **argv) {
         // also run before the disassembly below.
         {
             char link_err[256];
-            if (!pscalLinkGlobalSlots(&chunk, link_err, sizeof(link_err))) {
+            if (!pscalLinkGlobalSlots(chunk, link_err, sizeof(link_err))) {
                 fprintf(stderr, "Compiler error: failed to link global slots: %s\n", link_err);
-                freeBytecodeChunk(&chunk);
+                deleteBytecodeChunk(chunk);
                 CLIKE_DONE(EXIT_FAILURE);
             }
         }
         if (verbose_flag) {
             fprintf(stderr, "Compilation successful. Bytecode size: %d bytes, Constants: %d\n",
-                    chunk.count, chunk.constants_count);
+                    chunk->count, chunk->constants_count);
         }
         if (dump_bytecode_flag) {
             fprintf(stderr, "--- Compiling Main Program AST to Bytecode ---\n");
             const char* disasm_name = path ? bytecodeDisplayNameForPath(path) : "CompiledChunk";
-            disassembleBytecodeChunk(&chunk, disasm_name, procedure_table);
+            disassembleBytecodeChunk(chunk, disasm_name, procedure_table);
             if (!dump_bytecode_only_flag) {
                 fprintf(stderr, "\n--- executing Program with VM ---\n");
             }
@@ -557,11 +542,11 @@ int clike_main(int argc, char **argv) {
     } else {
         if (verbose_flag) {
             fprintf(stderr, "Loaded cached bytecode. Bytecode size: %d bytes, Constants: %d\n",
-                    chunk.count, chunk.constants_count);
+                    chunk->count, chunk->constants_count);
         }
         if (dump_bytecode_flag) {
             const char* disasm_name = path ? bytecodeDisplayNameForPath(path) : "CompiledChunk";
-            disassembleBytecodeChunk(&chunk, disasm_name, procedure_table);
+            disassembleBytecodeChunk(chunk, disasm_name, procedure_table);
             if (!dump_bytecode_only_flag) {
                 fprintf(stderr, "\n--- executing Program with VM (cached) ---\n");
             }
@@ -569,36 +554,40 @@ int clike_main(int argc, char **argv) {
     }
 
     if (pscalExploreActive()) {
-        pscalExploreCode(&chunk, procedure_table);
+        pscalExploreCode(chunk, procedure_table);
         dump_bytecode_only_flag = 1;
     }
     if (dump_bytecode_only_flag) {
         // Cleanup and exit without executing
-        freeBytecodeChunk(&chunk);
+        deleteBytecodeChunk(chunk);
         CLIKE_DONE(EXIT_SUCCESS);
     }
 
     clikeInstallSigint();
-    VM vm; initVM(&vm);
+    VM *vm = vmNew();
+    if (!vm) {
+        deleteBytecodeChunk(chunk);
+        CLIKE_DONE(EXIT_FAILURE);
+    }
     // Inline trace toggle via comment: /* trace on */ or // trace on
     if (vm_trace_head > 0) {
-        vm.trace_head_instructions = vm_trace_head;
+        vm->trace_head_instructions = vm_trace_head;
     } else if (strstr(program.text, "trace on") || strstr(program.source, "trace on")) {
-        vm.trace_head_instructions = 16;
+        vm->trace_head_instructions = 16;
     }
-    bool step_ready = pscalStepAttach(&vm);
-    g_sigint_vm = &vm;
-    if (native_flag && !gPscalOptDisabled && vm.trace_head_instructions <= 0) {
-        vmNativePrepare(&chunk, procedure_table, verbose_flag != 0);
+    bool step_ready = pscalStepAttach(vm);
+    g_sigint_vm = vm;
+    if (native_flag && !gPscalOptDisabled && vm->trace_head_instructions <= 0) {
+        vmNativePrepare(chunk, procedure_table, verbose_flag != 0);
     }
     InterpretResult result = !step_ready ? INTERPRET_COMPILE_ERROR :
-        interpretBytecode(&vm, &chunk, globalSymbols, constGlobalSymbols, procedure_table, 0);
+        interpretBytecode(vm, chunk, globalSymbols, constGlobalSymbols, procedure_table, 0);
     g_sigint_vm = NULL;
-    bool interrupted = vmRunWasInterrupted(&vm);   // Ctrl-C, not an error; on a host the run halts OK
-    freeVM(&vm);
-    freeBytecodeChunk(&chunk);
+    int status = vmRunExitStatus(vm, result);
+    vmDelete(vm);
+    deleteBytecodeChunk(chunk);
     releaseProgram(&program);
-    CLIKE_RETURN(interrupted ? 128 + SIGINT : (result == INTERPRET_OK ? EXIT_SUCCESS : EXIT_FAILURE));
+    CLIKE_RETURN(status);
 }
 #undef CLIKE_STOP_ON_ERRORS
 #undef CLIKE_VERIFY
@@ -616,27 +605,26 @@ static int clikeRunBundle(PscalBundle *bundle, int argc, char **argv) {
     initSymbolSystemClike();
     clikeRegisterBuiltins();
 
-    BytecodeChunk chunk;
-    initBytecodeChunk(&chunk);
+    BytecodeChunk* chunk = newBytecodeChunk();
     int status = EXIT_FAILURE;
-    if (pscalBundleLoadChunk(bundle, &chunk)) {
+    if (pscalBundleLoadChunk(bundle, chunk)) {
         if (bundle->native_size > 0) {
             char err[512];
-            if (!vmNativeAttachEmbedded(&chunk, bundle->native_data, bundle->native_size, err, sizeof(err))) {
+            if (!vmNativeAttachEmbedded(chunk, bundle->native_data, bundle->native_size, err, sizeof(err))) {
                 fprintf(stderr, "%s: %s; running in the VM.\n", argv[0], err);
             }
         }
         clikeInstallSigint();
-        VM vm;
-        initVM(&vm);
-        g_sigint_vm = &vm;
-        InterpretResult result = interpretBytecode(&vm, &chunk, globalSymbols, constGlobalSymbols, procedure_table, 0);
-        g_sigint_vm = NULL;
-        bool interrupted = vmRunWasInterrupted(&vm);
-        freeVM(&vm);
-        status = interrupted ? 128 + SIGINT : (result == INTERPRET_OK ? EXIT_SUCCESS : EXIT_FAILURE);
+        VM *vm = vmNew();
+        if (vm) {
+            g_sigint_vm = vm;
+            InterpretResult result = interpretBytecode(vm, chunk, globalSymbols, constGlobalSymbols, procedure_table, 0);
+            g_sigint_vm = NULL;
+            status = vmRunExitStatus(vm, result);
+            vmDelete(vm);
+        }
     }
-    freeBytecodeChunk(&chunk);
+    deleteBytecodeChunk(chunk);
     pscalBundleFree(bundle);
     clikeResetSymbolState();
     frontendPopKind(previousKind);

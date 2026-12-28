@@ -6,6 +6,7 @@
 #include "clike/parser.h"
 #include "clike/preproc.h"
 #include "ast/ast.h"
+#include "common/stack_guard.h"
 #include "backend_ast/builtin.h"
 #include <pscal_paths.h>
 #include <stdarg.h>
@@ -340,6 +341,7 @@ static long long typeAlignment(const ClikeType *t);
 // The bytes C gives a value of this type; 0 when that isn't known here.
 static long long typeSize(const ClikeType *t) {
     if (t->whole) return 8;
+    if (t->record && t->record->levels > PSCAL_MAX_RECORD_EMBED_DEPTH) return 0; // Reported by checkStruct
     long long size = t->pointer ? 8 : 0;
     if (!t->pointer && t->base == TYPE_RECORD) {
         const ASTNodeClike *decl = t->record ? t->record->decl : NULL;
@@ -360,6 +362,7 @@ static long long typeSize(const ClikeType *t) {
 
 static long long typeAlignment(const ClikeType *t) {
     if (t->whole || t->pointer) return 8;
+    if (t->record && t->record->levels > PSCAL_MAX_RECORD_EMBED_DEPTH) return 1; // Reported by checkStruct
     if (t->base != TYPE_RECORD) return scalarSize(t->base) > 0 ? scalarSize(t->base) : 1;
     long long most = 1;
     const ASTNodeClike *decl = t->record ? t->record->decl : NULL;
@@ -438,6 +441,17 @@ static void problem(const char *kind, const ClikeToken *at, const char *format, 
     if (currentFile) fprintf(stderr, " of %s", currentFile);
     fputc('\n', stderr);
     clike_error_count++;
+}
+
+// Asked by the functions that a program's nesting goes through; reported once.
+static bool tooDeep(const ClikeToken *at) {
+    static PSCAL_THREAD_LOCAL int reported_as = 0; // clike_error_count after the report
+    if (!pscalStackLow()) return false;
+    if (!reported_as || clike_error_count < reported_as) {
+        problem("Type", at, PSCAL_NESTED_TOO_DEEPLY);
+        reported_as = clike_error_count;
+    }
+    return true;
 }
 
 // A type's name in a message: the VM's name for a plain value, C's for the rest.
@@ -530,7 +544,7 @@ static Binding *lookUp(const ClikeToken *name) {
 // ---- Constant values ----
 
 bool clikeConstValue(const ASTNodeClike *n, long long *out) {
-    if (!n) return false;
+    if (!n || clikeNoRoomFor(n)) return false;
     if (n->has_value) {
         *out = n->value;
         return true;
@@ -1336,7 +1350,7 @@ static ClikeType typeOf(ASTNodeClike *n) {
 // Works out and notes an expression's type. The VM's comparisons and some builtins give a boolean where
 // C has an int: ctype is the int, var_type says it is a boolean there.
 static ClikeType check(ASTNodeClike *n) {
-    if (!n) return unknownType();
+    if (!n || tooDeep(&n->token)) return unknownType();
     ClikeType t = typeOf(n);
     bool truth = isPlain(&t) && t.base == TYPE_BOOLEAN;
     if (truth) t.base = TYPE_INT32;
@@ -1406,7 +1420,7 @@ static void checkDeclaredType(ASTNodeClike *decl, bool may_be_dynamic) {
 }
 
 static void checkStruct(ClikeStruct *record, const ClikeToken *at) {
-    if (!record || record->checked) return;
+    if (!record || record->checked || tooDeep(at)) return;
     if (!record->decl) {
         problem("Type", at, "struct '%s' is not defined", record->name);
         record->checked = true;
@@ -1428,6 +1442,12 @@ static void checkStruct(ClikeStruct *record, const ClikeToken *at) {
             }
         }
         checkDeclaredType(field, false);
+        const ClikeType *t = &field->ctype;
+        if (t->base == TYPE_RECORD && !t->pointer && !t->whole && t->record->levels > record->levels) record->levels = t->record->levels;
+    }
+    if (++record->levels == PSCAL_MAX_RECORD_EMBED_DEPTH + 1) {
+        problem("Type", &record->decl->token, "struct '%s' holds more than %d structs inside each other", record->name,
+                PSCAL_MAX_RECORD_EMBED_DEPTH);
     }
     record->checking = false;
     record->checked = true;
@@ -1543,7 +1563,7 @@ static void checkSwitch(ASTNodeClike *n) {
 }
 
 static void checkStatement(ASTNodeClike *n) {
-    if (!n) return;
+    if (!n || tooDeep(&n->token)) return;
     switch (n->type) {
         case TCAST_COMPOUND: {
             int outer = openScope();
@@ -1710,27 +1730,6 @@ static char *resolveImportPath(const char *orig_path, const char *importer) {
     return clikeImportInDir(PSCAL_CLIKE_LIB_DIR, orig_path);
 }
 
-static char *readWholeFile(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    char *text = NULL;
-    size_t used = 0, capacity = 0;
-    while (1) {
-        if (used + 4096 + 1 > capacity) {
-            capacity = capacity ? capacity * 2 : 16384;
-            char *grown = (char *)realloc(text, capacity);
-            if (!grown) break;
-            text = grown;
-        }
-        size_t got = fread(text + used, 1, 4096, f);
-        used += got;
-        if (got == 0) break;
-    }
-    fclose(f);
-    if (text) text[used] = '\0';
-    return text;
-}
-
 // Loads what `tree` imports, each file after the files it imports itself. A file that is already there,
 // or that is on its way to importing this one, is not loaded again.
 static void loadImports(ASTNodeClike *tree, const char *importer) {
@@ -1739,7 +1738,7 @@ static void loadImports(ASTNodeClike *tree, const char *importer) {
         if (import->type != TCAST_IMPORT) continue;
         const char *name = import->text ? import->text : "";
         char *path = resolveImportPath(name, importer);
-        char *source = path ? readWholeFile(path) : NULL;
+        char *source = path ? pscalReadTextFile(path, NULL) : NULL;
         if (!source) {
             fprintf(stderr, "Could not open import '%s'", name);
             if (importer && currentFile) fprintf(stderr, " of %s", importer);

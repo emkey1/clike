@@ -110,7 +110,7 @@ CLike maps the VM's worker-pool builtins to lowercase helpers:
 The CLike front end can call VM HTTP builtins directly. Common helpers:
 
 - `httpsession(): int` – create a session; returns session id or -1 on error.
-- `httpclose(s)` – free session.
+- `httpclose(s)` – free session. Sessions still open when the program ends are closed then.
 - `httpsetheader(s, name, value)` – set request header.
 - `httpclearheaders(s)` – clear accumulated headers.
 - `httpsetoption(s, key, value)` – set options; supported keys include:

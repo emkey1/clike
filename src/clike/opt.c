@@ -57,6 +57,7 @@ static void foldReal(ASTNodeClike *n) {
 
 ASTNodeClike *optimizeClikeAST(ASTNodeClike *node) {
     if (!node) return NULL;
+    if (clikeNoRoomFor(node)) return node;
     setLeftClike(node, optimizeClikeAST(node->left));
     setRightClike(node, optimizeClikeAST(node->right));
     setThirdClike(node, optimizeClikeAST(node->third));

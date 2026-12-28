@@ -1,5 +1,6 @@
 #include "clike/parser.h"
 #include "clike/errors.h"
+#include "common/stack_guard.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +104,11 @@ static void syntaxErrorAt(ParserClike *p, ClikeToken at, const char *format, ...
     p->current.length = 0;
     p->current.error = NULL;
     p->next = p->current;
+}
+
+// Asked by the functions that a program's nesting goes through.
+static void refuseDeepNesting(ParserClike *p) {
+    if (pscalStackLow()) syntaxErrorAt(p, p->current, PSCAL_NESTED_TOO_DEEPLY);
 }
 
 // What the current token is, for a message.
@@ -224,6 +230,7 @@ typedef struct {
 static void structBody(ParserClike *p, ClikeStruct *record, ClikeToken name);
 
 static BaseType baseType(ParserClike *p) {
+    refuseDeepNesting(p);
     BaseType base;
     memset(&base, 0, sizeof(base));
     base.type = clikeScalar(TYPE_INT32);
@@ -540,6 +547,7 @@ static ASTNodeClike *typeInParens(ParserClike *p) {
 }
 
 static ASTNodeClike *unary(ParserClike *p) {
+    refuseDeepNesting(p);
     ClikeToken op = p->current;
     ASTNodeTypeClike kind;
     switch (op.type) {
@@ -620,6 +628,7 @@ static ASTNodeClike *binary(ParserClike *p, int least) {
 }
 
 static ASTNodeClike *conditional(ParserClike *p) {
+    refuseDeepNesting(p);
     ASTNodeClike *condition = binary(p, 1);
     if (!check(p, CLIKE_TOKEN_QUESTION)) return condition;
     ASTNodeClike *node = newASTNodeClike(TCAST_TERNARY, p->current);
@@ -764,6 +773,7 @@ static ASTNodeClike *switchStatement(ParserClike *p) {
 }
 
 static ASTNodeClike *statement(ParserClike *p) {
+    refuseDeepNesting(p);
     ClikeToken start = p->current;
     ASTNodeClike *node = NULL;
     switch (start.type) {
@@ -910,6 +920,7 @@ void freeParserClike(ParserClike *parser) {
 
 ASTNodeClike* parseProgramClike(ParserClike *p) {
     p->program = newASTNodeClike(TCAST_PROGRAM, p->current);
+    clikeForgetTooDeep();
     while (!check(p, CLIKE_TOKEN_EOF)) {
         if (check(p, CLIKE_TOKEN_IMPORT)) {
             bool directive = p->current.lexeme[0] == '#'; // `#import "x"` needs no ';'
@@ -928,5 +939,7 @@ ASTNodeClike* parseProgramClike(ParserClike *p) {
             expected(p, "a declaration or a function");
         }
     }
+    ClikeToken deep;
+    if (clikeTooDeep(p->program, &deep)) syntaxErrorAt(p, deep, PSCAL_NESTED_TOO_DEEPLY);
     return p->program;
 }

@@ -56,6 +56,7 @@ int clike_repl_main(void) {
         tcsetattr(STDIN_FILENO, TCSANOW, &raw_termios);
         if (strncmp(line, ":quit", 5) == 0) break;
 
+        int ended_with = -1;  // the status, when the line called exit() and that didn't end the process
         const char *prefix = "int main() {\n";
         const char *suffix = "\nreturn 0;\n}\n";
         size_t len = strlen(prefix) + strlen(line) + strlen(suffix) + 1;
@@ -124,9 +125,14 @@ int clike_repl_main(void) {
             } else if (!pscalLinkGlobalSlots(&chunk, link_err, sizeof(link_err))) {
                 fprintf(stderr, "Compiler error: failed to link global slots: %s\n", link_err);
             } else {
-                VM vm; initVM(&vm);
-                interpretBytecode(&vm, &chunk, globalSymbols, constGlobalSymbols, procedure_table, 0);
-                freeVM(&vm);
+                VM *vm = vmNew();
+                if (vm) {
+                    InterpretResult result = interpretBytecode(vm, &chunk, globalSymbols, constGlobalSymbols, procedure_table, 0);
+                    if (atomic_load(&vm->ended_by_call) > 0) {
+                        ended_with = vmRunExitStatus(vm, result);
+                    }
+                    vmDelete(vm);
+                }
             }
             freeBytecodeChunk(&chunk);
             freeAST(shared_ast);
@@ -135,6 +141,10 @@ int clike_repl_main(void) {
         free(pre_src);
         free(src);
         clikeInvalidateGlobalState();
+        vmForgetInterrupt();
+        if (ended_with >= 0) {
+            CLIKE_REPL_RETURN(ended_with);
+        }
     }
     CLIKE_REPL_RETURN(EXIT_SUCCESS);
 }

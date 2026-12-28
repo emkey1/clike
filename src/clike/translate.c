@@ -23,6 +23,7 @@
 #include "clike/parser.h"
 #include "clike/semantics.h"
 #include "ast/ast.h"
+#include "common/stack_guard.h"
 #include "core/types.h"
 #include "core/utils.h"
 #include "core/globals.h"
@@ -97,7 +98,14 @@ static AST *scalarTypeNode(const ClikeType *t, int line) {
 
 static AST *number(long long value, VarType type, int line);
 
-static AST *typeNode(const ClikeType *t, int line) {
+// Asked by the functions that a program's nesting goes through. The code generator reports it.
+static bool noRoom(int line) {
+    if (!pscalStackLow()) return false;
+    astNoteTooDeep(line);
+    return true;
+}
+
+static AST *typeNode(const ClikeType *t, int line) { // At most three levels: an array of pointers to arrays
     if (t->dims > 0 && !t->whole) {
         AST *array = mkBare(AST_ARRAY_TYPE);
         array->var_type = TYPE_ARRAY;
@@ -307,7 +315,7 @@ static AST *xPointer(ASTNodeClike *n, const ClikeType *to);
 static AST *xText(ASTNodeClike *n);
 
 static bool hasEffect(const ASTNodeClike *n) {
-    if (!n || n->type == TCAST_SIZEOF) return false;
+    if (!n || clikeNoRoomFor(n) || n->type == TCAST_SIZEOF) return false;
     if (n->type == TCAST_ASSIGN || n->type == TCAST_CALL || n->type == TCAST_THREAD_SPAWN || n->type == TCAST_THREAD_JOIN) {
         return true;
     }
@@ -395,6 +403,7 @@ static AST *xMinusOrNot(ASTNodeClike *n, bool *wide);
  * inside one the cut to 32 bits waits until the end: *wide says the value still needs it. */
 static AST *xUncut(ASTNodeClike *n, bool *wide) {
     *wide = false;
+    if (noRoom(n->token.line)) return mkBare(AST_NOOP);
     long long value;
     if (n->ctype.base != TYPE_UINT32 || !clikeIsInt(&n->ctype) || clikeConstValue(n, &value)) return xExpr(n);
     if (n->type == TCAST_BINOP) return xOperation(n, n->token.type, wide);
@@ -412,6 +421,7 @@ static AST *xOperand(ASTNodeClike *n, VarType type, bool exact, bool *wide) {
     long long value;
     int line = n->token.line;
     *wide = false;
+    if (noRoom(line)) return mkBare(AST_NOOP);
     if (clikeConstValue(n, &value)) {
         return isRealType(type) ? wholeAsReal(value, n, type, line) : number(clikeWrapToType(value, type), type, line);
     }
@@ -641,6 +651,7 @@ static AST *xFirstElement(ASTNodeClike *n) {
 static AST *xPointer(ASTNodeClike *n, const ClikeType *to) {
     const ClikeType *from = &n->ctype;
     int line = n->token.line;
+    if (noRoom(line)) return mkBare(AST_NOOP);
     if (clikeIsNull(n)) return nil();
     if (clikeIsText(from)) {
         ClikeType chars = clikePointerTo(clikeScalar(TYPE_CHAR));
@@ -929,6 +940,7 @@ static AST *xTernary(ASTNodeClike *n) {
 
 static AST *xExpr(ASTNodeClike *n) {
     int line = n->token.line;
+    if (noRoom(line)) return mkBare(AST_NOOP);
     long long value;
     bool wide;
     if (n->type != TCAST_IDENTIFIER && clikeIsInt(&n->ctype) && clikeConstValue(n, &value)) {
@@ -1004,7 +1016,7 @@ static AST *mkIf(AST *condition, AST *yes, AST *no) {
 
 // An expression whose value nobody uses; NULL when it does nothing.
 static AST *xEffect(ASTNodeClike *n) {
-    if (!hasEffect(n)) return NULL;
+    if (!hasEffect(n) || clikeNoRoomFor(n)) return NULL;
     int line = n->token.line;
     switch (n->type) {
         case TCAST_ASSIGN: return xAssign(n, false);
@@ -1140,6 +1152,7 @@ static AST *xSwitch(ASTNodeClike *n) {
 static AST *xStmt(ASTNodeClike *n) {
     if (!n) return NULL;
     int line = n->token.line;
+    if (noRoom(line)) return NULL;
     switch (n->type) {
         case TCAST_COMPOUND: return xBlock(n);
         case TCAST_VAR_DECL: return xVarDecl(n, false);
@@ -1182,7 +1195,7 @@ static AST *xStmt(ASTNodeClike *n) {
 
 // Whether control can't come out at the end of a statement. A loop counts as one it can leave.
 static bool neverEnds(const ASTNodeClike *n) {
-    if (!n) return false;
+    if (!n || clikeNoRoomFor(n)) return false;
     if (n->type == TCAST_RETURN) return true;
     if (n->type == TCAST_COMPOUND) return n->child_count > 0 && neverEnds(n->children[n->child_count - 1]);
     return n->type == TCAST_IF && neverEnds(n->right) && neverEnds(n->third);

@@ -202,7 +202,7 @@ int main() {
 }
 ```
 
-The program starts in `main`, which has no parameters: `paramcount()` and `paramstr(i)` give the program's arguments. What an `int main()` returns is the program's exit status.
+The program starts in `main`, which has no parameters: `paramcount()` and `paramstr(i)` give the program's arguments. What an `int main()` returns is the program's exit status. If it returns 0 although a run-time error ended one of the program's threads, the status is 1; `exit(0)` gives 0 in any case.
 
 ### **Structs**
 
@@ -269,7 +269,7 @@ The compiler refuses each of these with a message that names it: `enum`, `typede
 The language provides lightweight concurrency and mutex primitives through the following built-ins:
 
 * `spawn` – starts a new thread executing a parameterless function and pushes its integer thread identifier.
-* `join` – waits for the thread with the given identifier to finish execution.
+* `join` – waits for the thread with the given identifier to finish execution. A run-time error in a thread ends that thread only: the message is printed, `main` goes on, and the program ends with status 1. `WaitForThread(tid)` waits as `join` does and gives 1 for such a thread, otherwise 0.
 * `mutex` – creates a standard mutex and pushes its integer identifier.
 * `rcmutex` – creates a recursive mutex and pushes its identifier.
 * `lock` – pops a mutex identifier and blocks until it is acquired.
@@ -367,6 +367,20 @@ int main() {
 For a fuller walkthrough that renders a shaded, rotating cube with depth
 testing, matrix manipulation, and swap-interval toggling, refer to
 `Examples/clike/sdl/smoke`.
+
+### **Limits**
+
+A program that goes beyond one of these gets an error that says so.
+
+* Expressions, statements and declarators may stand inside one another as deep
+  as the compiler's stack allows: some thousand levels, never more than 12,000
+  (`the program is nested too deeply`).
+* Structs may hold one another by value 256 levels deep.
+* One array holds at most 16,777,216 elements (268,435,456 when they are of type
+  `byte`), arrays inside one another, or in structs, 134,217,728 in all.
+* Whole-number constants wrap around as the program's own arithmetic does. A
+  constant that divides by zero (`const int Z = 5 / 0;`) stops the program when
+  it is reached, with exit status 1.
 
 ### **Example Code**
 
