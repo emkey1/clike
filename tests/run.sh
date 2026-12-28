@@ -985,7 +985,9 @@ else
     harness_report FAIL "clike_module_beside_binary" "A module in lib/clike above the binary is found" "$details"
 fi
 
-if details=$(clike_cache_binary_staleness_test); then
+if [ "$(LC_ALL=C head -c 2 "$CLIKE_BIN" | tr -d '\0')" = '#!' ]; then
+    harness_report SKIP "clike_cache_binary_staleness" "Binary timestamp invalidates cached bytecode" "a script stands in for the front end, and its time says nothing"
+elif details=$(clike_cache_binary_staleness_test); then
     harness_report PASS "clike_cache_binary_staleness" "Binary timestamp invalidates cached bytecode"
 else
     harness_report FAIL "clike_cache_binary_staleness" "Binary timestamp invalidates cached bytecode" "$details"
