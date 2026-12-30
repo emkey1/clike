@@ -3803,3 +3803,394 @@ int main() {
 ===
 60000 1199 70000 60999 29100 98
 
+## a variable called textAttr
+int textAttr = 3;
+int main() {
+  printf("%d\n", textAttr);
+  textAttr = 0;
+  printf("%d\n", textAttr);
+  return 0;
+}
+===
+3
+0
+
+## characters of more than a byte in %c, the program's own name, a folder as a file
+int main() {
+  str s = "a€bä";
+  printf("%c|%5c|%-5c|%c|%c\n", s[2], s[4], s[4], s[1], 'x');
+  printf("%d\n", strlen(paramstr(0)) > 0);
+  text f;
+  assign(f, ".");
+  reset(f);
+  printf("%d\n", ioresult() != 0);
+  return 0;
+}
+===
+€|   ä|ä   |a|x
+1
+1
+
+## the other end of a connection that is gone
+int main() {
+  str from = socketpeeraddr(9999);
+  printf("[%s] %d\n", from, socketlasterror());
+  return 0;
+}
+===
+[] 1
+
+## remove and rename as C has them, and with a file variable
+int main() {
+  printf("%d %s\n", remove("nothing.tmp"), strerror(ioresult()));
+  text t;
+  char name[8] = "one.tmp";
+  assign(t, name); rewrite(t); fprintf(t, "x\n"); close(t);
+  int r = rename(name, "two.tmp");
+  printf("%d %d %d %d\n", r, ioresult(), fileexists(name), fileexists("two.tmp"));
+  if (remove("two.tmp") == 0) printf("gone\n");
+  if (rename("two.tmp", name) != 0) printf("no: %s\n", strerror(ioresult()));
+  mkdir("folder.tmp"); chdir("folder.tmp"); chdir(".."); printf("%d ", ioresult());
+  printf("%d %d ", remove("folder.tmp"), fileexists("folder.tmp"));
+  chdir("folder.tmp"); printf("%s\n", strerror(ioresult()));
+  t = fopen("ä", "w"); fclose(t);
+  printf("%d %d\n", remove("ä"), fileexists("ä"));
+
+  assign(t, name); rewrite(t); close(t);
+  rename(t, "two.tmp");
+  printf("%d %d\n", fileexists(name), fileexists("two.tmp"));
+  remove(&t);
+  printf("%d\n", fileexists("two.tmp"));
+  return 0;
+}
+===
+-1 No such file or directory
+0 0 0 1
+gone
+no: No such file or directory
+0 0 0 No such file or directory
+0 0
+0 1
+0
+
+## a text of one letter of several bytes is a text
+const str A = "ä";
+str g = "ä";
+str f(str s) { return s + "|"; }
+str one() { return "ä"; }
+int main() {
+  str s = "xä"; char* p = "ä"; str t; char name[4] = "ä";
+  printf("%s %s %d %d %d %d\n", A, g, length(A), length(g), length("ä"), strlen("ä"));
+  printf("%s %s %s\n", f("ä"), one(), name);
+  t = "ä"; t = t + "ä"; printf("%s %d %s\n", t, length(t), "ä" "b");
+  printf("%d %d %d\n", g == "ä", s == "xä", "ä" == "ä");
+  printf("%d %d %d\n", pos("ä", s), fileexists("ä"), strcmp("ä", "ä"));
+  printf("%s|%c|%s|%s|\n", "ä", s[2], copy(s, 2, 1), trim(" ä "));
+  printf("%s %d %d %d\n", p, p[0] & 255, p[1] & 255, atoi("ä"));
+  return 0;
+}
+===
+ä ä 1 1 1 1
+ä| ä ä
+ää 2 äb
+1 1 1
+2 0 0
+ä|ä|ä|ä|
+ä 195 164 0
+
+## a long double has all its digits
+long double third(long double e) { return e / 3; }
+int tenth(double d) { return d == 0.1; }
+long double g = 0.1L;
+const long double K = 1.0L / 3;
+long double a[2];
+struct P { long double x; double y; };
+int main() {
+  long double one = 1;
+  a[0] = 0.1L; a[1] = 0.1;
+  struct P p; p.x = 0.1L; p.y = 0.1L;
+  printf("%d %d %d %d\n", third(1.0) == one / 3, third(1) == one / 3, tenth(0.1L), tenth(one / 10));
+  printf("%d %d %d %d %d %d\n", g == one / 10, K == one / 3, a[0] == g, a[1] == 0.1, p.x == g, p.y == 0.1);
+  printf("%d %d %d %Lf\n", -0.1L == -one / 10, 0.1L * 10 == 1, (float)0.1L == 0.1f, -2.5L);
+  return 0;
+}
+===
+1 1 1 1
+1 1 1 1 1 1
+1 1 1 -2.500000
+
+## a struct passed by value, and its variable changed by name and through addresses
+struct B { int x; int y; };
+struct S { int id; struct B b; int list[4]; struct B many[3]; };
+struct S g;
+struct S h;
+struct S arr[3];
+int nums[5];
+int grid[3][4];
+
+void fill() {
+    int i; int j;
+    g.id = 1; g.b.x = 2; g.b.y = 3;
+    for (i = 0; i < 4; i++) g.list[i] = 10 + i;
+    for (i = 0; i < 3; i++) { g.many[i].x = 20 + i; g.many[i].y = 30 + i; }
+    for (i = 0; i < 3; i++) { arr[i] = g; arr[i].id = 100 + i; }
+    for (i = 0; i < 5; i++) nums[i] = i;
+    for (i = 0; i < 3; i++) for (j = 0; j < 4; j++) grid[i][j] = 10 * i + j;
+}
+void show(struct S s) {
+    printf("%d %d %d | %d %d | %d %d %d\n", s.id, s.b.x, s.b.y, s.list[0], s.list[2], s.many[0].x, s.many[2].x, s.many[2].y);
+}
+void byname(struct S s) { g.id = 7; g.b.x = 8; g.many[2].x = 9; show(s); show(g); }
+void whole(struct S s) { g = h; show(s); show(g); }
+void changes(struct S s) { s.id = 55; s.b.x = 56; s.list[2] = 57; s.many[2].x = 58; show(s); show(g); }
+void inner(int *p, struct S s) { byname(s); *p = 70; show(s); show(g); }
+void innerb(struct B *p, struct S s) { byname(s); p->x = 71; p->y = 72; show(s); show(g); }
+void two(int *p) { byname(g); *p = 73; show(g); }
+void three(struct B *p) { whole(g); p->x = 74; show(g); }
+void four(struct S *p) { byname(*p); p->id = 75; show(g); changes(*p); show(*p); }
+void row(int *r, struct S s) { grid[1][2] = 99; r[1] = 98; printf("%d %d %d\n", grid[1][1], grid[1][2], r[2]); }
+void elem(int *p, struct S s) { arr[1].id = 5; arr[2] = g; *p = 6; show(s); show(arr[1]); show(arr[2]); }
+struct S back(struct S s) { s.id = s.id + 1; g.id = 1000; return s; }
+
+int main() {
+    int *q; struct B *r; struct S t; struct S *u;
+    fill(); h = g; h.id = 500; h.b.x = 501;
+    printf("1\n"); byname(g);
+    fill(); printf("2\n"); whole(g);
+    fill(); printf("3\n"); changes(g);
+    fill(); printf("4\n"); inner(&g.id, g);
+    fill(); printf("5\n"); inner(&g.list[2], g);
+    fill(); printf("6\n"); inner(&g.many[2].y, g);
+    fill(); printf("7\n"); innerb(&g.b, g);
+    fill(); printf("8\n"); innerb(&g.many[2], g);
+    fill(); printf("9\n"); two(&g.id);
+    fill(); printf("10\n"); two(&g.b.y);
+    fill(); printf("11\n"); two(&g.list[0]);
+    fill(); printf("12\n"); three(&g.b);
+    fill(); printf("13\n"); three(&g.many[0]);
+    fill(); printf("14\n"); four(&g);
+    fill(); printf("15\n"); row(grid[1], g);
+    fill(); printf("16\n"); elem(&arr[1].b.x, arr[1]);
+    fill(); printf("17\n"); elem(&arr[2].id, arr[2]);
+    fill(); printf("18\n"); t = back(g); show(t); show(g); g = back(g); show(g);
+    fill(); printf("19\n"); q = &g.many[2].x; r = &g.b; u = &g; t = g; *q = 1; r->x = 2; u->id = 3; show(t); show(g); g = h; show(g); *q = 4; r->y = 5; u->id = 6; show(g);
+    return 0;
+}
+===
+1
+1 2 3 | 10 12 | 20 22 32
+7 8 3 | 10 12 | 20 9 32
+2
+1 2 3 | 10 12 | 20 22 32
+500 501 3 | 10 12 | 20 22 32
+3
+55 56 3 | 10 57 | 20 58 32
+1 2 3 | 10 12 | 20 22 32
+4
+1 2 3 | 10 12 | 20 22 32
+7 8 3 | 10 12 | 20 9 32
+1 2 3 | 10 12 | 20 22 32
+70 8 3 | 10 12 | 20 9 32
+5
+1 2 3 | 10 12 | 20 22 32
+7 8 3 | 10 12 | 20 9 32
+1 2 3 | 10 12 | 20 22 32
+7 8 3 | 10 70 | 20 9 32
+6
+1 2 3 | 10 12 | 20 22 32
+7 8 3 | 10 12 | 20 9 32
+1 2 3 | 10 12 | 20 22 32
+7 8 3 | 10 12 | 20 9 70
+7
+1 2 3 | 10 12 | 20 22 32
+7 8 3 | 10 12 | 20 9 32
+1 2 3 | 10 12 | 20 22 32
+7 71 72 | 10 12 | 20 9 32
+8
+1 2 3 | 10 12 | 20 22 32
+7 8 3 | 10 12 | 20 9 32
+1 2 3 | 10 12 | 20 22 32
+7 8 3 | 10 12 | 20 71 72
+9
+1 2 3 | 10 12 | 20 22 32
+7 8 3 | 10 12 | 20 9 32
+73 8 3 | 10 12 | 20 9 32
+10
+1 2 3 | 10 12 | 20 22 32
+7 8 3 | 10 12 | 20 9 32
+7 8 73 | 10 12 | 20 9 32
+11
+1 2 3 | 10 12 | 20 22 32
+7 8 3 | 10 12 | 20 9 32
+7 8 3 | 73 12 | 20 9 32
+12
+1 2 3 | 10 12 | 20 22 32
+500 501 3 | 10 12 | 20 22 32
+500 74 3 | 10 12 | 20 22 32
+13
+1 2 3 | 10 12 | 20 22 32
+500 501 3 | 10 12 | 20 22 32
+500 501 3 | 10 12 | 74 22 32
+14
+1 2 3 | 10 12 | 20 22 32
+7 8 3 | 10 12 | 20 9 32
+75 8 3 | 10 12 | 20 9 32
+55 56 3 | 10 57 | 20 58 32
+75 8 3 | 10 12 | 20 9 32
+75 8 3 | 10 12 | 20 9 32
+15
+98 99 99
+16
+101 2 3 | 10 12 | 20 22 32
+5 6 3 | 10 12 | 20 22 32
+1 2 3 | 10 12 | 20 22 32
+17
+102 2 3 | 10 12 | 20 22 32
+5 2 3 | 10 12 | 20 22 32
+6 2 3 | 10 12 | 20 22 32
+18
+2 2 3 | 10 12 | 20 22 32
+1000 2 3 | 10 12 | 20 22 32
+1001 2 3 | 10 12 | 20 22 32
+19
+1 2 3 | 10 12 | 20 22 32
+3 2 3 | 10 12 | 20 1 32
+500 501 3 | 10 12 | 20 22 32
+6 501 5 | 10 12 | 20 4 32
+
+## addresses into a struct that gets another one assigned
+struct B { int x; int y; };
+struct S { int id; struct B b; int list[3]; };
+struct S g; struct S h;
+void whole(struct S s) { g = h; printf("%d %d\n", s.b.x, g.b.x); }
+int main() {
+    struct B *p; int *q;
+    g.id = 1; g.b.x = 2; h.id = 3; h.b.x = 4;
+    p = &g.b; q = &g.b.y;
+    g = h; p->x = 5; *q = 6;
+    printf("%d %d %d\n", g.id, g.b.x, g.b.y);
+    whole(g); p->x = 7;
+    printf("%d %d %d\n", g.id, g.b.x, g.b.y);
+    return 0;
+}
+===
+3 5 6
+5 4
+3 7 0
+
+## a struct passed by value, and its variable changed through addresses taken before
+struct B { int x; int y; };
+struct S { int id; struct B b; int list[4]; struct B many[3]; char name[8]; };
+struct S g;
+struct S h;
+struct S arr[3];
+int *gp;
+struct B *gb;
+
+void fill() {
+    int i; int j;
+    g.id = 1; g.b.x = 2; g.b.y = 3;
+    for (i = 0; i < 4; i++) g.list[i] = 10 + i;
+    for (i = 0; i < 3; i++) { g.many[i].x = 20 + i; g.many[i].y = 30 + i; }
+    for (i = 0; i < 3; i++) { arr[i] = g; arr[i].id = 100 + i; }
+    g.name[0] = 'a'; g.name[1] = 'b'; g.name[2] = 'c'; g.name[3] = 0;
+}
+void show(struct S s) {
+    printf("%d %d %d | %d %d | %d %d %d %s\n", s.id, s.b.x, s.b.y, s.list[0], s.list[2], s.many[0].x, s.many[2].x, s.many[2].y, s.name);
+}
+void f(int *p, struct S s) { *p = 70; show(s); show(g); }
+void fb(struct B *p, struct S s) { p->x = 71; show(s); show(g); }
+void fs(struct S *p, struct S s) { p->id = 72; p->b.x = 73; p->list[2] = 74; p->many[2].x = 75; show(s); show(*p); }
+void ga(struct S s) { *gp = 76; show(s); show(g); gb->y = 77; show(s); show(g); }
+void fc(char *c, struct S s) { *c = 'Z'; c[1] = 'Y'; show(s); show(g); }
+struct S back(int *p, struct S s) { *p = 78; return s; }
+struct S twice(struct S a, struct S b) { a.id = b.id + 1; b.b.x = 90; show(a); show(b); return b; }
+
+int main() {
+    struct S t; struct S *u; struct S loc[2]; int *q; int i;
+    fill(); h = g; h.id = 500; h.b.x = 501;
+    printf("1\n"); f(&g.id, g);
+    fill(); printf("2\n"); f(&g.b.x, g);
+    fill(); printf("3\n"); f(&g.list[2], g);
+    fill(); printf("4\n"); f(&g.many[2].y, g);
+    fill(); printf("5\n"); fb(&g.b, g);
+    fill(); printf("6\n"); fb(&g.many[2], g);
+    fill(); printf("7\n"); fs(&g, g);
+    fill(); printf("8\n"); fs(&arr[1], arr[1]);
+    fill(); printf("9\n"); gp = &g.list[0]; gb = &g.many[2]; ga(g);
+    fill(); printf("10\n"); fc(&g.name[0], g);
+    fill(); printf("11\n"); t = back(&g.id, g); show(t); show(g);
+    fill(); printf("12\n"); t = twice(g, g); show(t); show(g);
+    fill(); printf("13\n"); loc[0] = g; loc[1] = loc[0]; q = &loc[0].list[2]; *q = 79; show(loc[0]); show(loc[1]); f(q, loc[0]); show(loc[0]);
+    fill(); printf("14\n"); u = &loc[1]; loc[1] = h; u->list[0] = 80; q = &u->many[2].x; f(q, *u); show(*u); *u = g; *q = 81; show(loc[1]);
+    fill(); printf("15\n"); for (i = 0; i < 3; i++) { gp = &arr[i].list[i]; gb = &arr[i].b; ga(arr[i]); show(arr[i]); }
+    return 0;
+}
+===
+1
+1 2 3 | 10 12 | 20 22 32 abc
+70 2 3 | 10 12 | 20 22 32 abc
+2
+1 2 3 | 10 12 | 20 22 32 abc
+1 70 3 | 10 12 | 20 22 32 abc
+3
+1 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 10 70 | 20 22 32 abc
+4
+1 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 10 12 | 20 22 70 abc
+5
+1 2 3 | 10 12 | 20 22 32 abc
+1 71 3 | 10 12 | 20 22 32 abc
+6
+1 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 10 12 | 20 71 32 abc
+7
+1 2 3 | 10 12 | 20 22 32 abc
+72 73 3 | 10 74 | 20 75 32 abc
+8
+101 2 3 | 10 12 | 20 22 32 abc
+72 73 3 | 10 74 | 20 75 32 abc
+9
+1 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 76 12 | 20 22 32 abc
+1 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 76 12 | 20 22 77 abc
+10
+1 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 10 12 | 20 22 32 ZYc
+11
+1 2 3 | 10 12 | 20 22 32 abc
+78 2 3 | 10 12 | 20 22 32 abc
+12
+2 2 3 | 10 12 | 20 22 32 abc
+1 90 3 | 10 12 | 20 22 32 abc
+1 90 3 | 10 12 | 20 22 32 abc
+1 2 3 | 10 12 | 20 22 32 abc
+13
+1 2 3 | 10 79 | 20 22 32 abc
+1 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 10 79 | 20 22 32 abc
+1 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 10 70 | 20 22 32 abc
+14
+500 501 3 | 80 12 | 20 22 32 abc
+1 2 3 | 10 12 | 20 22 32 abc
+500 501 3 | 80 12 | 20 70 32 abc
+1 2 3 | 10 12 | 20 81 32 abc
+15
+100 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 10 12 | 20 22 32 abc
+100 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 10 12 | 20 22 32 abc
+100 2 77 | 76 12 | 20 22 32 abc
+101 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 10 12 | 20 22 32 abc
+101 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 10 12 | 20 22 32 abc
+101 2 77 | 10 12 | 20 22 32 abc
+102 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 10 12 | 20 22 32 abc
+102 2 3 | 10 12 | 20 22 32 abc
+1 2 3 | 10 12 | 20 22 32 abc
+102 2 77 | 10 76 | 20 22 32 abc

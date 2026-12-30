@@ -14,6 +14,7 @@
 #include "clike/preproc.h"
 #include "clike/state.h"
 #include "vm/vm.h"
+#include "common/cli_help.h"
 #include "core/cache.h"
 #include "core/utils.h"
 #include "symbol/symbol.h"
@@ -30,7 +31,31 @@ static void initSymbolSystemClike(void) {
     current_procedure_table = procedure_table;
 }
 
-int clike_repl_main(void) {
+static const char REPL_USAGE[] =
+    "Usage: clike-repl\n"
+    "Read lines of CLike and run each at once; one that is an expression shows its\n"
+    "value. \":quit\" or the end of the input ends it.\n"
+    "\n"
+    "Options:\n"
+    PSCAL_HELP_ABOUT;
+
+int clike_repl_main(int argc, char **argv) {
+    if (argc > 1) {
+        if (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
+            printf("%s", REPL_USAGE);
+            return EXIT_SUCCESS;
+        }
+        if (strcmp(argv[1], "-v") == 0 || strcmp(argv[1], "--version") == 0) {
+            printf("Clike REPL Version: %s (latest tag: %s)\n", pscal_program_version_string(), pscal_git_tag_string());
+            return EXIT_SUCCESS;
+        }
+        if (argv[1][0] == '-') {
+            pscalUnknownOption("clike-repl", argv[1]);
+        } else {
+            fprintf(stderr, "%s", REPL_USAGE);
+        }
+        return EXIT_FAILURE;
+    }
     FrontendKind previousKind = frontendPushKind(FRONTEND_KIND_CLIKE);
 #define CLIKE_REPL_RETURN(value)        \
     do {                                \
@@ -63,7 +88,7 @@ int clike_repl_main(void) {
         char *src = (char*)malloc(len);
         snprintf(src, len, "%s%s%s", prefix, line, suffix);
 
-        char *pre_src = clikePreprocess(src, NULL);
+        char *pre_src = clikePreprocess(src, NULL, false);
 
         ParserClike parser; initParserClike(&parser, pre_src ? pre_src : src);
         ASTNodeClike *prog = parseProgramClike(&parser);
@@ -151,7 +176,7 @@ int clike_repl_main(void) {
 #undef CLIKE_REPL_RETURN
 
 #ifndef PSCAL_NO_CLI_ENTRYPOINTS
-int main(void) {
-    return clike_repl_main();
+int main(int argc, char **argv) {
+    return clike_repl_main(argc, argv);
 }
 #endif

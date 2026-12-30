@@ -1,4 +1,5 @@
 #include "clike/parser.h"
+#include "core/utils.h"
 #include "clike/errors.h"
 #include "common/stack_guard.h"
 #include <stdarg.h>
@@ -86,19 +87,19 @@ static void syntaxErrorAt(ParserClike *p, ClikeToken at, const char *format, ...
     p->failed = true;
     clike_error_count++;
     if (p->current.type == CLIKE_TOKEN_UNKNOWN && p->current.error) {
-        fprintf(stderr, "Parse error at line %d, column %d: %s", p->current.line, p->current.column,
-                p->current.error);
+        fprintf(stderr, "Parse error at %s: %s", pscalPlaceName(p->current.line, p->current.column), p->current.error);
         if (strncmp(p->current.error, "unexpected character", 20) == 0) {
             fprintf(stderr, " '%.*s'", p->current.length, p->current.lexeme);
         }
     } else {
-        fprintf(stderr, "Parse error at line %d, column %d: ", at.line, at.column);
+        fprintf(stderr, "Parse error at %s: ", pscalPlaceName(at.line, at.column));
         va_list args;
         va_start(args, format);
         vfprintf(stderr, format, args);
         va_end(args);
     }
-    if (p->long_string) fprintf(stderr, " (the string that starts on line %d runs on over the line end)", p->long_string);
+    if (p->long_string) fprintf(stderr, " (the string that starts on line %d runs on over the line end)",
+                                 pscalPlainLine(p->long_string));
     fputc('\n', stderr);
     p->current.type = CLIKE_TOKEN_EOF;
     p->current.length = 0;

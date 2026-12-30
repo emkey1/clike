@@ -34,6 +34,7 @@
 #include "core/bundle.h"
 #include <pscal_paths.h>
 #include "core/utils.h"
+#include "common/cli_help.h"
 #include "core/build_info.h"
 #include "symbol/symbol.h"
 #include "core/globals.h"
@@ -112,37 +113,27 @@ static void clikeInstallSigint(void) {
 #endif
 }
 
-static const char *CLIKE_USAGE =
-    "Usage: clike <options> <source.cl> [program_parameters...]\n"
-    "   Options:\n"
-    "     -v                          Display version.\n"
-    "     --dump-ast-json             Dump AST to JSON and exit.\n"
-    "     --dump-bytecode             Dump compiled bytecode before execution.\n"
-    "     --dump-bytecode-only        Dump compiled bytecode and exit (no execution).\n"
-    "     --emit-bytecode <out.pbc>   Compile to a bytecode file for pscalvm and exit (no execution).\n"
-    "     --bundle [-o <out>]         Write the program as one executable (this frontend plus its bytecode)\n"
-    "                                 instead of running it; <out> defaults to the source name without extension.\n"
-    "     --build [-o <out>]          As --bundle, and the program translated to C and compiled with the system\n"
-    "                                 C compiler goes in too; the executable runs that, with no compiler needed.\n"
-    "     --explore=FILE              Write every step of the compile to FILE as JSON (tokens, trees,\n"
-    "                                 bytecode; \"-\" for standard output) and exit (no execution).\n"
-    "     --step=FILE                 Write the VM's state to FILE as JSON before each instruction it stops at.\n"
-    "     --step-from=FILE            Take how far to go next from FILE: step, line, over, out, run, ...\n"
-    "     --dump-ext-builtins         List extended builtin inventory and exit.\n"
-    "     --no-cache                  Compile fresh; neither read nor write cached bytecode.\n"
-    "     --native                    Translate the program to C, compile it with the system C compiler\n"
-    "                                 (cached in ~/.pscal/native_cache) and run that; the VM if it fails.\n"
-    "     -O0                         Turn off compiler and VM optimizations (debugging, A/B timing); implies --no-cache.\n"
-    "     --prune-cache               Remove cached bytecode whose source file is gone, then exit.\n"
-    "     --verbose                 Print compilation/cache status messages.\n"
-    "     --vm-trace-head=N           Trace first N VM instructions (also enabled by 'trace on' in source).\n"
+static const char CLIKE_USAGE[] =
+    "Usage: clike [options] program.cl [arguments...]\n"
+    "Compile a CLike program and run it.\n"
     "\n"
-    "   Thread helpers registered by the REPL/front end:\n"
-    "     thread_spawn_named(target, name, ...)  Launch allow-listed builtin on worker thread.\n"
-    "     thread_pool_submit(target, name, ...) Queue work on the shared pool without blocking the caller.\n"
-    "     thread_pause/resume/cancel(handle)    Mirror the VM control operations; return 1 on success.\n"
-    "     thread_get_status(handle, drop)       Fetch success flags (pass non-zero drop to free the slot).\n"
-    "     thread_stats()                        Array describing active worker slots for dashboards/metrics.\n";
+    "Options:\n"
+    PSCAL_HELP_ABOUT
+    PSCAL_HELP_CACHE
+    PSCAL_HELP_OPTIMIZATIONS
+    PSCAL_HELP_NATIVE
+    "\n"
+    "Programs to hand out:\n"
+    PSCAL_HELP_BUNDLE
+    "      --emit-bytecode FILE  Write the bytecode to FILE, for pscalvm, and stop.\n"
+    "\n"
+    "What the program may do:\n"
+    PSCAL_HELP_EFFECTS
+    PSCAL_HELP_EXT_BUILTINS
+    "\n"
+    "Looking inside:\n"
+    PSCAL_HELP_DUMPS
+    PSCAL_HELP_STEPS;
 
 static const char *const kClikeCompilerId = "clike";
 
@@ -180,7 +171,7 @@ static void exploreNode(const ASTNodeClike *node, const char *role) {
     char folded[64];
     if (!text && node->type == TCAST_NUMBER) { // the optimizer's, with a value and no spelling
         bool real = node->var_type == TYPE_FLOAT || node->var_type == TYPE_DOUBLE || node->var_type == TYPE_LONG_DOUBLE;
-        length = (size_t)(real ? snprintf(folded, sizeof(folded), "%g", node->token.float_val)
+        length = (size_t)(real ? snprintf(folded, sizeof(folded), "%Lg", node->token.float_val)
                                : snprintf(folded, sizeof(folded), "%lld", node->token.int_val));
         text = folded;
     }
@@ -267,7 +258,7 @@ int clike_main(int argc, char **argv) {
     int clike_params_start = 0;
 
     if (argc == 1) {
-        fprintf(stderr, "%s\n", CLIKE_USAGE);
+        fprintf(stderr, "%s", CLIKE_USAGE);
         CLIKE_RETURN(EXIT_FAILURE);
     }
 
@@ -275,7 +266,7 @@ int clike_main(int argc, char **argv) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             printf("%s", CLIKE_USAGE);
             CLIKE_RETURN(vmExitWithCleanup(EXIT_SUCCESS));
-        } else if (strcmp(argv[i], "-v") == 0) {
+        } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--version") == 0) {
             printf("Clike Compiler Version: %s (latest tag: %s)\n",
                    pscal_program_version_string(), pscal_git_tag_string());
             CLIKE_RETURN(vmExitWithCleanup(EXIT_SUCCESS));
@@ -287,15 +278,13 @@ int clike_main(int argc, char **argv) {
             dump_bytecode_flag = 1;
             dump_bytecode_only_flag = 1;
         } else if (strcmp(argv[i], "--emit-bytecode") == 0) {
-            if (i + 1 >= argc) {
-                fprintf(stderr, "--emit-bytecode requires an output path\n%s\n", CLIKE_USAGE);
-                CLIKE_RETURN(EXIT_FAILURE);
-            }
-            emit_bytecode_path = argv[++i];
+            emit_bytecode_path = pscalOptionValue("clike", argc, argv, &i);
+            if (!emit_bytecode_path) CLIKE_RETURN(EXIT_FAILURE);
         } else if (strcmp(argv[i], "--bundle") == 0) {
             bundle_flag = 1;
-        } else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
-            bundle_out = argv[++i];
+        } else if (strcmp(argv[i], "-o") == 0) {
+            bundle_out = pscalOptionValue("clike", argc, argv, &i);
+            if (!bundle_out) CLIKE_RETURN(EXIT_FAILURE);
         } else if (strncmp(argv[i], "--explore=", 10) == 0) {
             explore_out = argv[i] + 10;
             no_cache_flag = 1;
@@ -335,7 +324,7 @@ int clike_main(int argc, char **argv) {
             }
             i++;
         } else if (argv[i][0] == '-') {
-            fprintf(stderr, "Unknown option: %s\n%s\n", argv[i], CLIKE_USAGE);
+            pscalUnknownOption("clike", argv[i]);
             CLIKE_RETURN(EXIT_FAILURE);
         } else {
             path = argv[i];
@@ -355,7 +344,7 @@ int clike_main(int argc, char **argv) {
     }
 
     if (!path) {
-        fprintf(stderr, "Error: No source file specified.\n%s\n", CLIKE_USAGE);
+        fprintf(stderr, "Error: No source file specified.\n%s", CLIKE_USAGE);
         CLIKE_RETURN(EXIT_FAILURE);
     }
 
@@ -381,11 +370,14 @@ int clike_main(int argc, char **argv) {
     }
 
     ClikeProgram program = {.source = src};
-    program.text = clikePreprocess(src, path);
+    bytecodeSetEmitFile(NULL);
+    program.text = clikePreprocess(src, path, false);
     if (!program.text) {
         releaseProgram(&program);
         CLIKE_RETURN(EXIT_FAILURE);
     }
+    // The Code Explorer shows this text, so there a line is one of it and not of the files it is made of
+    if (explore_out || pscalStepWanted()) pscalDropPlaceMarks(program.text);
 
     if (explore_out) {
         if (!pscalExploreOpen(explore_out, "clike", path, program.text)) {
@@ -429,6 +421,7 @@ int clike_main(int argc, char **argv) {
         gParamCount = argc - clike_params_start;
         gParamValues = &argv[clike_params_start];
     }
+    gProgramPath = path;   // paramstr(0)
 
     initSymbolSystemClike();
     clikeRegisterBuiltins();
@@ -602,6 +595,7 @@ static int clikeRunBundle(PscalBundle *bundle, int argc, char **argv) {
     FrontendKind previousKind = frontendPushKind(FRONTEND_KIND_CLIKE);
     gParamCount = argc > 1 ? argc - 1 : 0;
     gParamValues = argc > 1 ? &argv[1] : NULL;
+    gProgramPath = argv[0];
     initSymbolSystemClike();
     clikeRegisterBuiltins();
 

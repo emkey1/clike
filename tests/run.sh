@@ -858,11 +858,11 @@ clike_translates() {
     rm -rf "$dir"
     [ -z "$out" ]
 }
-number_ways=vm,cache
-if clike_translates; then number_ways=vm,cache,native; fi
+number_ways=vm,cache,bundle
+if clike_translates; then number_ways=vm,cache,bundle,native; fi
 for programs in c_programs c_files c_refused c_numbers; do
     description="The programs of $programs.txt behave as recorded"
-    ways="${CLIKE_C_WAYS:-vm,cache}"
+    ways="${CLIKE_C_WAYS:-vm,cache,bundle}"
     [ "$programs" != c_numbers ] || ways="${CLIKE_C_WAYS:-$number_ways}"
     if details=$(python3 "$TESTS_DIR/tools/c_programs.py" "$CLIKE_BIN" "$TESTS_DIR/$programs.txt" \
                          --ways "$ways" 2>&1); then

@@ -103,7 +103,7 @@ typedef struct {
     int line;            // Where the token starts
     int column;
     long long int_val;   // A whole number or a character; the bits of a TYPE_UINT64 one
-    double float_val;
+    long double float_val;
     VarType number_type; // A number's type, from its size and its suffix
     const char *error;   // CLIKE_TOKEN_UNKNOWN: what is wrong here
 } ClikeToken;

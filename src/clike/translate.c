@@ -29,6 +29,7 @@
 #include "core/globals.h"
 #include "symbol/symbol.h"
 
+#include <float.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,7 +56,7 @@ static AST *mkGroup(void) {
 }
 
 static void unsupported(const ClikeToken *at, const char *what) {
-    fprintf(stderr, "Type error: %s at line %d, column %d\n", what, at->line, at->column);
+    fprintf(stderr, "Type error: %s at %s\n", what, pscalPlaceName(at->line, at->column));
     clike_error_count++;
 }
 
@@ -224,9 +225,10 @@ static AST *number(long long value, VarType type, int line) {
     return n;
 }
 
-static AST *realNumber(double value, VarType type, int line) {
+static AST *realNumber(long double value, VarType type, int line) {
     char text[64];
-    snprintf(text, sizeof(text), "%.17g", type == TYPE_FLOAT ? (double)(float)value : value);
+    if (type != TYPE_LONG_DOUBLE) value = type == TYPE_FLOAT ? (float)value : (double)value;
+    snprintf(text, sizeof(text), "%.*Lg", type == TYPE_LONG_DOUBLE ? LDBL_DECIMAL_DIG : 17, value);
     AST *n = mk(AST_NUMBER, TOKEN_REAL_CONST, text, line);
     n->var_type = type;
     return n;
@@ -877,7 +879,12 @@ static AST *xBuiltinCall(ASTNodeClike *n) {
     }
     bool sets_first = NAME_IN(name, kSetsFirst);
     bool chars = NAME_IN(name, kTakesChars);
-    AST *result = mk(AST_PROCEDURE_CALL, TOKEN_IDENTIFIER, scan ? "__scanf" : clikeCanonicalBuiltinName(name), line);
+    const char *vm_name = scan ? "__scanf" : clikeCanonicalBuiltinName(name);
+    if (n->ctype.base == TYPE_INT32 && (strcasecmp(name, "remove") == 0 || strcasecmp(name, "rename") == 0)) {
+        vm_name = strcasecmp(name, "remove") == 0 ? "__remove" : "__rename"; // with paths, as in C
+        sets_first = false;
+    }
+    AST *result = mk(AST_PROCEDURE_CALL, TOKEN_IDENTIFIER, vm_name, line);
     for (int i = 0; i < n->child_count; i++) {
         ASTNodeClike *arg = n->children[i];
         AST *x;

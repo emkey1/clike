@@ -1,825 +1,506 @@
 #!/usr/bin/env clike
 
-// Simple CLike web server
-// - Listens on port 5555 by default
-// - Creates a temporary htdocs directory under TMPDIR (or /tmp) and populates it with default assets
-// - Multithreaded: spawns a handler thread per connection
-// - Note: current socketBind binds all interfaces; by default we only advertise
-//   localhost. Serving is minimal and for demo/testing.
+// A small web server for the files of one folder, for trying things out on
+// this computer.
+//
+//   simple_web_server [port] [folder] [threads] [queue]
+//   simple_web_server [folder] [port] [threads] [queue]
+//
+// The port is 5555 unless another is given. Without a folder the first of these
+// that is there is served: $PSCALI_DOC_ROOT, var/htdocs among the app's files,
+// /var/htdocs, and the sample site that comes with PSCAL. When none of them is
+// there, the server has one page of its own.
+//
+// It only reads: no file or folder is made or changed. It answers GET and HEAD.
+// One thread takes the connections and puts them in a queue, from which a few
+// others serve them.
+//
+// Only programs on this computer reach it. "0.0.0.0" as BindAddr would let in
+// everybody in the network; it isn't made for that. A symbolic link in the
+// folder is followed, wherever it leads.
 
+str BindAddr = "127.0.0.1";
 int Port = 5555;
-str BindAddr = "127.0.0.1"; // Default binding.  Localhost only.  Change to 0.0.0.0 for all ports.  Dangerous!!!
-str RootDir;
-str IndexPath;
-str Body;
-text GFile;
-str ConfiguredAssetRoot = "@PSCAL_INSTALL_ROOT_RESOLVED@/lib/misc/simple_web_server/htdocs";
-str ConfiguredDocumentRoot = "@PSCALI_SYSFILES_ROOT@";
-str ConfiguredTmpRoot = "@PSCALI_WORKSPACE_ROOT@";
+str RootDir = "";            // "" for the page below
+str OwnPage = "<!DOCTYPE html>\n<title>CLike web server</title>\n<p>Hello from the CLike web server.</p>\n";
 
-// Worker pool + simple ring queue for accepted connections
-int MaxThreads = 8;                   // configurable via CLI
-const int MaxQueueCapacity = 256;     // hard maximum for queue storage
-int QCap = 64;                        // effective queue capacity (<= MaxQueueCapacity)
-int q[MaxQueueCapacity];
-int qHead = 0;
-int qTail = 0;
-int qCount = 0;
-int qmu; // mutex handle
-int LogEnabled = 0;
-text LogFile;
-int LogAppend = 1;
+const int MaxThreads = 64;
+const int MaxQueue = 256;
+const int MaxNames = 500;    // as many a listing shows
+int Threads = 8;
+int QueueSize = 64;
 
-void logInit() {
-  str path = getenv("PSCALI_BG_STDOUT");
-  if (path != "") {
-    /* When stdout is redirected by the shell, rely on that redirection rather
-     * than managing a separate logfile here. */
-    LogEnabled = 0;
-    return;
+// The connections that wait for a thread, and what the server has done so far.
+// Whoever reads or changes these holds Lock.
+int Lock;
+int Queue[MaxQueue];
+int QueueFirst = 0;
+int Waiting = 0;
+int Accepted = 0;
+int Served = 0;
+int Dropped = 0;
+
+int enqueue(int c) {
+  int room = 0;
+  lock(Lock);
+  if (Waiting < QueueSize) {
+    Queue[(QueueFirst + Waiting) % QueueSize] = c;
+    Waiting++;
+    room = 1;
   }
+  unlock(Lock);
+  return room;
 }
 
-// Simple metrics
-int GAccepted = 0;
-int GEnqueued = 0;
-int GDropped = 0;
-int GServed = 0;
-
-// Helper that invokes the VM builtin and provides a safe fallback.
-str remoteAddr(int s) {
-  str r = socketpeeraddr(s);
-  if (r == "") r = "(unknown)";
-  return r;
+// The connection that has waited longest, or -1.
+int dequeue() {
+  int c = -1;
+  lock(Lock);
+  if (Waiting > 0) {
+    c = Queue[QueueFirst];
+    QueueFirst = (QueueFirst + 1) % QueueSize;
+    Waiting--;
+  }
+  unlock(Lock);
+  return c;
 }
 
-// Helpers
-str ensureDirCandidate(str candidate) {
-  if (candidate == "") return "";
-  str normalized = fsNormalizePath(candidate);
-  if (normalized != "") candidate = normalized;
-  if (!fsPathExists(candidate)) {
-    mkdir(candidate);
+void logLine(str line) {
+  int year = 0, month = 0, day = 0, weekday = 0;
+  int hour = 0, minute = 0, second = 0, hundredth = 0;
+  getdate(&year, &month, &day, &weekday);
+  gettime(&hour, &minute, &second, &hundredth);
+  printf("%d-%02d-%02d %02d:%02d:%02d %s\n", year, month, day, hour, minute, second, line);
+  fflush();
+}
+
+// ---- Folders ----
+
+int isFolder(str path) {
+  return (getfattr(path) & 16) != 0;
+}
+
+// The folder that PATH lies in; "" when the path names none.
+str folderOf(str path) {
+  int slash = 0, at = 0;
+  for (char* p = path; *p; p++) {
+    at++;
+    if (*p == '/') slash = at;
   }
-  if (fsPathExists(candidate)) {
-    return candidate;
+  if (slash <= 1) return "";
+  str folder = "";
+  at = 0;
+  for (char* p = path; at < slash - 1; p++) {
+    folder += *p;
+    at++;
   }
+  return folder;
+}
+
+str sampleSite() {
+  str site = "/lib/misc/simple_web_server/htdocs";
+  // The installer writes the folder's name here.
+  str root = "@PSCAL_INSTALL_ROOT_RESOLVED@";
+  if (isFolder(root + site)) return root + site;
+  root = getenv("PSCAL_INSTALL_ROOT");
+  if (root != "" && isFolder(root + site)) return root + site;
+  // In a clone, above the folder of this program.
+  for (root = folderOf(paramstr(0)); root != ""; root = folderOf(root)) {
+    if (isFolder(root + site)) return root + site;
+  }
+  if (isFolder("." + site)) return "." + site;
   return "";
 }
 
-str resolveTempDir() {
-  /* Prefer a stable, writable docroot on all platforms; iOS/iPadOS will land here. */
-  str candidate = ensureDirCandidate("/var/htdocs");
-  if (candidate != "") return candidate;
-  candidate = ensureDirCandidate(getenv("PSCALI_TEMP_DIR"));
-  if (candidate != "") return candidate;
-
-  str workspace = fsNormalizePath(getenv("PSCALI_WORKSPACE_ROOT"));
-  if (workspace == "") workspace = fsNormalizePath(getenv("PSCAL_WORKSPACE_ROOT"));
-  if (workspace == "") workspace = fsNormalizePath(getenv("PSCALI_SYSFILES_ROOT"));
-  if (workspace != "") {
-    str combined = fsPathJoin(workspace, "tmp");
-    candidate = ensureDirCandidate(combined);
-    if (candidate != "") return candidate;
-  }
-
-  candidate = ensureDirCandidate(getenv("TMPDIR"));
-  if (candidate != "") return candidate;
-  candidate = ensureDirCandidate(getenv("TMP"));
-  if (candidate != "") return candidate;
-  candidate = ensureDirCandidate(getenv("TEMP"));
-  if (candidate != "") return candidate;
-  candidate = ensureDirCandidate(getenv("HOME"));
-  if (candidate != "") return candidate;
-
-  candidate = ensureDirCandidate("/tmp");
-  if (candidate != "") return candidate;
-  candidate = ensureDirCandidate(".");
-  if (candidate != "") return candidate;
-  return "/tmp";
+str defaultFolder() {
+  str folder = getenv("PSCALI_DOC_ROOT");
+  if (folder != "" && isFolder(folder)) return folder;
+  folder = getenv("PSCALI_WORKSPACE_ROOT");
+  if (folder != "" && isFolder(folder + "/var/htdocs")) return folder + "/var/htdocs";
+  if (isFolder("/var/htdocs")) return "/var/htdocs";
+  return sampleSite();
 }
 
-int hasIndex(str dir) {
-  if (dir == "") return 0;
-  str idx = dir + "/index.html";
-  return fileexists(idx);
+// The size of the file PATH, or -1 if it can't be read.
+long sizeOf(str path) {
+  text f;
+  assign(f, path);
+  reset(f);
+  if (ioresult() != 0) return -1;
+  long size = filesize(f);
+  close(f);
+  return size;
 }
 
-// Resolve a docroot for iOS/iPadOS: prefer app workspace /var/htdocs, then host /var/htdocs, then temp.
-str resolveDocRoot() {
-  // Override hook if explicitly provided.
-  str override = fsNormalizePath(getenv("PSCALI_DOC_ROOT"));
-  if (override != "") {
-    str c = ensureDirCandidate(override);
-    if (c != "") return c;
-  }
+// ---- Text ----
 
-  // App sandbox: ${PSCALI_WORKSPACE_ROOT}/var/htdocs
-  str workspace = fsNormalizePath(getenv("PSCALI_WORKSPACE_ROOT"));
-  if (workspace == "") workspace = fsNormalizePath(getenv("PSCAL_WORKSPACE_ROOT"));
-  if (workspace != "") {
-    str c = ensureDirCandidate(fsPathJoin(workspace, "var/htdocs"));
-    if (c != "") return c;
-  }
+// What follows goes through its text byte by byte with a char*: a client may
+// send anything, and a file's name needn't be UTF-8.
 
-  // Legacy host path
-  str c = ensureDirCandidate("/var/htdocs");
-  if (c != "") return c;
-
-  // Temp-based fallback
-  int pid = getpid();
-  str pidStr = inttostr(pid);
-  str base = ensureTrailingSlash(resolveTempDir());
-  return ensureTrailingSlash(base) + "htdocs." + pidStr;
+int hexDigit(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
 }
 
-str ensureTrailingSlash(str path) {
-  int len = length(path);
-  if (len == 0) return "/tmp/";
-  str last = copy(path, len, 1);
-  if (last == "/" || last == "\\") return path;
-  return path + "/";
-}
-
-int endswith(str s, str suffix) {
-  int ls = length(s);
-  int lf = length(suffix);
-  if (lf > ls) return 0;
-  str tail = copy(s, ls - lf + 1, lf);
-  return tail == suffix ? 1 : 0;
-}
-
-str contentType(str path) {
-  if (endswith(path, ".html") || endswith(path, ".htm")) return "text/html";
-  if (endswith(path, ".css")) return "text/css";
-  if (endswith(path, ".js")) return "application/javascript";
-  if (endswith(path, ".json")) return "application/json";
-  if (endswith(path, ".txt")) return "text/plain";
-  if (endswith(path, ".png")) return "image/png";
-  if (endswith(path, ".jpg") || endswith(path, ".jpeg")) return "image/jpeg";
-  return "application/octet-stream";
-}
-
-// Percent-decode %XX sequences (valid hex only). Leaves other characters unchanged.
-str decodePercent(str s) {
-  str out = "";
-  int i = 1;
-  while (i <= length(s)) {
-    if (copy(s, i, 1) == "%" && i + 2 <= length(s)) {
-      str h1 = copy(s, i + 1, 1);
-      str h2 = copy(s, i + 2, 1);
-      int v1 = -1; int v2 = -1;
-      // hex digit to value
-      if (h1 >= "0" && h1 <= "9") v1 = ord(h1) - ord("0");
-      else if (h1 >= "a" && h1 <= "f") v1 = 10 + (ord(h1) - ord("a"));
-      else if (h1 >= "A" && h1 <= "F") v1 = 10 + (ord(h1) - ord("A"));
-      if (h2 >= "0" && h2 <= "9") v2 = ord(h2) - ord("0");
-      else if (h2 >= "a" && h2 <= "f") v2 = 10 + (ord(h2) - ord("a"));
-      else if (h2 >= "A" && h2 <= "F") v2 = 10 + (ord(h2) - ord("A"));
-      if (v1 >= 0 && v2 >= 0) {
-        int val = v1 * 16 + v2;
-        out = out + tochar(val);
-        i = i + 3;
-        continue;
-      }
+// Puts S into PATH with each %XX as the byte it stands for. 0 for a % without
+// two digits, and for %00, which no path can hold.
+int decodePercent(str s, str* path) {
+  *path = "";
+  for (char* p = s; *p; p++) {
+    char c = *p;
+    if (c == '%') {
+      int high = hexDigit(p[1]);
+      int low = high < 0 ? -1 : hexDigit(p[2]);
+      if (low < 0 || high * 16 + low == 0) return 0;
+      c = high * 16 + low;
+      p += 2;
     }
-    out = out + copy(s, i, 1);
-    i = i + 1;
+    *path += c;
   }
-  return out;
-}
-
-// Remove all occurrences of ".." to prevent directory traversal.
-// Normalize a relative path: remove "..", remove "./" and collapse "//".
-str normalizePath(str s) {
-  // Canonicalize path by processing segments and handling '.' and '..'.
-  // Input is expected to be relative (no leading '/').
-  str out = "";
-  int i = 1;
-  while (i <= length(s)) {
-    // Skip any slashes
-    while (i <= length(s) && copy(s, i, 1) == "/") i = i + 1;
-    if (i > length(s)) break;
-    // Capture next segment until slash or end
-    int j = i;
-    while (j <= length(s) && copy(s, j, 1) != "/") j = j + 1;
-    int segLen = j - i;
-    str seg = copy(s, i, segLen);
-    if (seg == "" || seg == ".") {
-      // skip
-    } else if (seg == "..") {
-      // pop last segment from out if any
-      if (length(out) > 0) {
-        int k = 1; int last = 0;
-        while (k <= length(out)) { if (copy(out, k, 1) == "/") last = k; k = k + 1; }
-        if (last > 0) out = copy(out, 1, last - 1); else out = "";
-      }
-    } else {
-      out = (length(out) > 0) ? out + "/" + seg : seg;
-    }
-    i = j + 1;
-  }
-  return out;
-}
-
-str pad2(int n) {
-  str s = inttostr(n);
-  if (length(s) < 2) s = "0" + s;
-  return s;
-}
-
-str timestamp() {
-  int yr = 0, mo = 0, dy = 0, dow = 0;
-  int hh = 0, mi = 0, ss = 0, hs = 0;
-  getdate(&yr, &mo, &dy, &dow);
-  gettime(&hh, &mi, &ss, &hs);
-  str ts = inttostr(yr) + "-" + pad2(mo) + "-" + pad2(dy)
-           + " " + pad2(hh) + ":" + pad2(mi) + ":" + pad2(ss);
-  return ts;
-}
-
-int isDirectory(str path) {
-  int attr = getfattr(path);
-  return (attr & 16) != 0 ? 1 : 0;
-}
-
-int copyFile(str src, str dst) {
-  mstream ms = mstreamcreate();
-  int loaded = fileexists(src) && mstreamloadfromfile(&ms, src);
-  if (!loaded) {
-    mstreamfree(&ms);
-    return 0;
-  }
-  mstreamsavetofile(&ms, dst);
-  mstreamfree(&ms);
   return 1;
 }
 
-int copyDirectory(str src, str dst) {
-  if (!isDirectory(src)) return 0;
-  mkdir(dst);
-  str entries = "";
-  str name = findfirst(src);
-  while (name != "") {
-    entries = entries + name + "\n";
+// A path or a name as it stands in a link.
+str encodePercent(str s) {
+  str digits = "0123456789ABCDEF";
+  str out = "";
+  for (char* p = s; *p; p++) {
+    char c = *p;
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+        c == '/' || c == '.' || c == '-' || c == '_' || c == '~') {
+      out += c;
+    } else {
+      out += "%";
+      out += digits[c / 16 + 1];
+      out += digits[c % 16 + 1];
+    }
+  }
+  return out;
+}
+
+str escapeHtml(str s) {
+  str out = "";
+  for (char* p = s; *p; p++) {
+    switch (*p) {
+      case '&': out += "&amp;"; break;
+      case '<': out += "&lt;"; break;
+      case '>': out += "&gt;"; break;
+      default: out += *p;
+    }
+  }
+  return out;
+}
+
+// S without control characters, which a client could steer the terminal with.
+str printable(str s) {
+  str out = "";
+  for (char* p = s; *p; p++) {
+    if (*p < ' ' || *p == 127) out += "?";
+    else out += *p;
+  }
+  return out;
+}
+
+// How many bytes a client gets for S; length() counts characters.
+int bytesIn(str s) {
+  int n = 0;
+  for (char* p = s; *p; p++) n++;
+  return n;
+}
+
+// PATH, which begins with a slash, without empty parts and "."; ".." takes the
+// part before it away, and at the top nothing: so no path leads out of the
+// folder. "" is the folder itself.
+str normalizePath(str path) {
+  str out = "", part = "";
+  path += "/";
+  for (char* p = path; *p; p++) {
+    if (*p != '/') {
+      part += *p;
+      continue;
+    }
+    if (part == "..") {
+      out = folderOf(out);
+    } else if (part != "" && part != ".") {
+      out += "/";
+      out += part;
+    }
+    part = "";
+  }
+  return out;
+}
+
+str contentType(str path) {
+  str ending = "";
+  for (char* p = path; *p; p++) {
+    if (*p == '.' || *p == '/') ending = "";
+    else ending += *p;
+  }
+  if (strcasecmp(ending, "html") == 0 || strcasecmp(ending, "htm") == 0) return "text/html";
+  if (strcasecmp(ending, "css") == 0) return "text/css";
+  if (strcasecmp(ending, "js") == 0) return "application/javascript";
+  if (strcasecmp(ending, "json") == 0) return "application/json";
+  if (strcasecmp(ending, "txt") == 0) return "text/plain";
+  if (strcasecmp(ending, "png") == 0) return "image/png";
+  if (strcasecmp(ending, "gif") == 0) return "image/gif";
+  if (strcasecmp(ending, "svg") == 0) return "image/svg+xml";
+  if (strcasecmp(ending, "jpg") == 0 || strcasecmp(ending, "jpeg") == 0) return "image/jpeg";
+  return "application/octet-stream";
+}
+
+// A page with links to all that lies in FOLDER, in order.
+str listing(str path, str folder) {
+  str names[MaxNames];
+  int n = 0;
+  str name = findfirst(folder);
+  while (name != "" && n < MaxNames) {
+    if (isFolder(folder + "/" + name)) name += "/";
+    int at = n;
+    while (at > 0 && names[at - 1] > name) {
+      names[at] = names[at - 1];
+      at--;
+    }
+    names[at] = name;
+    n++;
     name = findnext();
   }
-  int idx = 1;
-  int success = 1;
-  while (idx <= length(entries)) {
-    int j = idx;
-    while (j <= length(entries) && copy(entries, j, 1) != "\n") j = j + 1;
-    int segLen = j - idx;
-    if (segLen > 0) {
-      str entry = copy(entries, idx, segLen);
-      if (entry == "." || entry == "..") {
-        idx = j + 1;
-        continue;
-      }
-      str srcPath = src + "/" + entry;
-      str dstPath = dst + "/" + entry;
-      if (isDirectory(srcPath)) {
-        if (!copyDirectory(srcPath, dstPath)) success = 0;
-      } else {
-        if (!copyFile(srcPath, dstPath)) success = 0;
-      }
-    }
-    idx = j + 1;
+  str title = "Index of " + escapeHtml(path) + "/";
+  str page = "<!DOCTYPE html>\n<meta charset=\"utf-8\">\n<title>" + title + "</title>\n<h1>" + title + "</h1>\n<ul>\n";
+  if (path != "") page += "<li><a href=\"../\">../</a></li>\n";
+  for (int i = 0; i < n; i++) {
+    page += "<li><a href=\"./" + encodePercent(names[i]) + "\">" + escapeHtml(names[i]) + "</a></li>\n";
   }
-  return success;
+  page += "</ul>\n";
+  if (name != "") page += "<p>There are more than these.</p>\n";
+  return page;
 }
 
-void serveConn(int c) {
-  // Read request
-  mstream req = socketreceive(c, 2048);
-  str reqText = mstreambuffer(req);
-  // Peer address from builtin; fall back to placeholder if unavailable.
-  str remote = remoteAddr(c);
-  if (LogEnabled) {
-    fprintf(LogFile, "request: from=%s raw_len=%d
-", remote, length(reqText));
-    fflush(LogFile);
-  } else {
-    printf("request: from=%s raw_len=%d
-", remote, length(reqText));
-    fflush();
-  }
-  // Parse request line robustly: take first line then split by spaces
-  int ln = pos("\r\n", reqText);
-  if (ln == 0) ln = pos("\n", reqText);
-  str firstLine = (ln > 0) ? copy(reqText, 1, ln - 1) : reqText;
-  // Manually parse method and path from firstLine to avoid any pos/copy off-by-one
-  int flen = length(firstLine);
-  int i = 1;
-  // skip leading spaces
-  while (i <= flen && copy(firstLine, i, 1) == " ") i = i + 1;
-  int mstart = i;
-  while (i <= flen && copy(firstLine, i, 1) != " ") i = i + 1;
-  str method = (mstart <= flen) ? copy(firstLine, mstart, i - mstart) : "";
-  while (i <= flen && copy(firstLine, i, 1) == " ") i = i + 1;
-  int pstart = i;
-  while (i <= flen && copy(firstLine, i, 1) != " ") i = i + 1;
-  str path = (pstart <= flen && i > pstart) ? copy(firstLine, pstart, i - pstart) : "/";
-  // Strip query string
-  int qidx = pos("?", path);
-  if (qidx > 0) path = copy(path, 1, qidx - 1);
-  // Percent-decode the URL path
-  path = decodePercent(path);
+// ---- One connection ----
 
-  str respBody;
-  int code = 200;
-  str ctype = "text/html";
-  // For logging: show what we served (listing, index, or resolved relative path)
-  str logDetail = "";
-  if (path == "/") {
-    // Try to serve index.html directly; fall back to listing if read fails.
-    str fullPath = IndexPath;
-    mstream ms = mstreamcreate();
-    int ok = fileexists(fullPath) && mstreamloadfromfile(&ms, fullPath);
-    if (ok) {
-      respBody = mstreambuffer(ms);
-      code = 200;
-      ctype = "text/html";
-      logDetail = "index.html";
-      mstreamfree(&ms);
-    } else {
-      // Directory listing of RootDir
-      str listing = "<html><body><h1>Index of /</h1><ul>";
-      str name = findfirst(RootDir);
-      while (name != "") {
-        listing = listing + "<li><a href='/" + name + "'>" + name + "</a></li>";
-        name = findnext();
-      }
-      listing = listing + "</ul></body></html>";
-      respBody = listing;
-      code = 200;
-      ctype = "text/html";
-      logDetail = "(listing)";
-      mstreamfree(&ms);
-    }
-  } else if (path == "/index.html") {
-    // Attempt to serve on-disk index.html; fall back to default Body.
-    mstream ms = mstreamcreate();
-    int ok = fileexists(IndexPath) && mstreamloadfromfile(&ms, IndexPath);
-    if (ok) {
-      respBody = mstreambuffer(ms);
-      code = 200;
-      ctype = "text/html";
-      logDetail = "index.html";
-      mstreamfree(&ms);
-    } else {
-      mstreamfree(&ms);
-      respBody = Body;
-      code = 200;
-      ctype = "text/html";
-      logDetail = "index.html (default)";
-    }
-  } else {
-    // Serve file under RootDir
-    str rel = (copy(path, 1, 1) == "/") ? copy(path, 2, length(path) - 1) : path;
-    rel = normalizePath(rel);
-    str fullPath = RootDir + "/" + rel;
-    if (LogEnabled) {
-      fprintf(LogFile, "resolve: rel=%s full=%s exists=%d
-", rel, fullPath, fileexists(fullPath));
-      fflush(LogFile);
-    } else {
-      printf("resolve: rel=%s full=%s exists=%d
-", rel, fullPath, fileexists(fullPath));
-      fflush();
-    }
-    mstream ms = mstreamcreate();
-    int ok = fileexists(fullPath) && mstreamloadfromfile(&ms, fullPath);
-    if (ok) {
-      respBody = mstreambuffer(ms);
-      code = 200;
-      ctype = contentType(rel);
-      mstreamfree(&ms);
-      logDetail = rel;
-    } else {
-      mstreamfree(&ms);
-      respBody = "<html><body>Not Found</body></html>";
-      code = 404;
-      ctype = "text/html";
-      logDetail = rel;
-    }
+// What the client sends, up to the empty line that ends its request. COMPLETE
+// says whether that line came, within five seconds.
+str readRequest(int c, int* complete) {
+  str request = "";
+  double until = realtimeclock() + 5;
+  *complete = 0;
+  for (int parts = 0; parts < 100 && !*complete; parts++) {
+    int left = (int)((until - realtimeclock()) * 1000);
+    if (left <= 0 || socketpoll(c, left, 1) <= 0) break;
+    mstream part = socketreceive(c, 4096);
+    if (part == NULL) break;
+    str piece = mstreambuffer(part);
+    mstreamfree(&part);
+    if (piece == "") break;
+    request += piece;
+    *complete = pos("\r\n\r\n", request) > 0 || pos("\n\n", request) > 0;
   }
-  int len = length(respBody);
-  str status = (code == 200) ? "200 OK" : "404 Not Found";
-  str hdr = "HTTP/1.1 " + status + "\r\n"
-            + "Content-Type: " + ctype + "\r\n"
-            + "Content-Length: " + inttostr(len) + "\r\n\r\n";
-  socketsend(c, hdr);
-  socketsend(c, respBody);
-  int depth = 0, served = 0, enq = 0, drop = 0;
-  lock(qmu); depth = qCount; served = GServed; enq = GEnqueued; drop = GDropped; unlock(qmu);
-  str ts = timestamp();
-  if (LogEnabled) {
-    fprintf(LogFile, "%s [%s] %s %s -> %d %s | q=%d served=%d enq=%d drop=%d\n",
-            ts, remote, method, path, code, logDetail, depth, served, enq, drop);
-    fflush(LogFile);
-  } else {
-    printf("%s [%s] %s %s -> %d %s | q=%d served=%d enq=%d drop=%d\n",
-           ts, remote, method, path, code, logDetail, depth, served, enq, drop);
-    fflush();
-  }
-  socketclose(c);
+  return request;
 }
 
-void qinit() { qmu = mutex(); qHead = 0; qTail = 0; qCount = 0; }
-int enqueue(int c) {
-  int ok = 0;
-  lock(qmu);
-  if (qCount < QCap) {
-    q[qTail] = c;
-    qTail = (qTail + 1) % QCap;
-    qCount = qCount + 1;
-    GEnqueued = GEnqueued + 1;
-    ok = 1;
-  }
-  unlock(qmu);
-  return ok;
+void sendHead(int c, str status, str type, long size, str more) {
+  socketsend(c, "HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\nContent-Length: " + inttostr(size) + "\r\n" +
+                more + "Connection: close\r\n\r\n");
 }
-int dequeue() {
-  int v = -1;
-  lock(qmu);
-  if (qCount > 0) {
-    v = q[qHead];
-    qHead = (qHead + 1) % QCap;
-    qCount = qCount - 1;
+
+void serveConnection(int c) {
+  str from = socketpeeraddr(c);   // "" when the client has gone already
+  int complete = 0;
+  str request = readRequest(c, &complete);
+  // Browsers open connections that they don't need in the end.
+  if (request == "") return;
+
+  // The first line: a method, a path and the version, with a blank between them.
+  str part[3];
+  str line = "";
+  int parts = 1;
+  for (char* p = request; *p && *p != '\r' && *p != '\n'; p++) {
+    line += *p;
+    if (*p == ' ') parts++;
+    else if (parts <= 3) part[parts - 1] += *p;
   }
-  unlock(qmu);
-  return v;
+  str target = "";
+  for (char* p = part[1]; *p && *p != '?' && *p != '#'; p++) target += *p;
+
+  str status = "200 OK", more = "", page = "", file = "", path = "";
+  if (!complete) {
+    status = "408 Request Timeout";
+  } else if (parts != 3 || part[0] == "" || copy(part[2], 1, 7) != "HTTP/1." || copy(target, 1, 1) != "/" ||
+             !decodePercent(target, &path)) {
+    status = "400 Bad Request";
+  } else if (part[0] != "GET" && part[0] != "HEAD") {
+    status = "405 Method Not Allowed";
+    more = "Allow: GET, HEAD\r\n";
+  } else {
+    int as_folder = 0;   // whether the path ends with a slash
+    for (char* p = path; *p; p++) as_folder = *p == '/';
+    path = normalizePath(path);
+    if (RootDir == "") {
+      if (path == "" || path == "/index.html") page = OwnPage;
+      else status = "404 Not Found";
+    } else if (!isFolder(RootDir + path)) {
+      if (as_folder) status = "404 Not Found";
+      else file = RootDir + path;
+    } else if (!as_folder && path != "") {
+      // With the slash, the links of a page in the folder lead to the right place.
+      status = "301 Moved Permanently";
+      more = "Location: " + encodePercent(path) + "/\r\n";
+    } else if (fileexists(RootDir + path + "/index.html")) {
+      file = RootDir + path + "/index.html";
+    } else {
+      page = listing(path, RootDir + path);
+    }
+  }
+
+  int with_body = part[0] != "HEAD";
+  long size = file == "" ? -1 : sizeOf(file);
+  if (file != "" && size < 0) status = "404 Not Found";
+  if (size >= 0) {
+    sendHead(c, status, contentType(file), size, more);
+    if (with_body && size > 0) {
+      mstream content = mstreamcreate();
+      if (mstreamloadfromfile(&content, file)) socketsend(c, content);
+      mstreamfree(&content);
+    }
+  } else {
+    if (page == "") page = "<!DOCTYPE html>\n<title>" + status + "</title>\n<h1>" + status + "</h1>\n";
+    size = bytesIn(page);
+    sendHead(c, status, "text/html; charset=utf-8", size, more);
+    if (with_body) socketsend(c, page);
+  }
+
+  int waiting = 0, served = 0, dropped = 0;
+  lock(Lock);
+  Served++;
+  waiting = Waiting; served = Served; dropped = Dropped;
+  unlock(Lock);
+  logLine("[" + from + "] " + printable(line) + " -> " + copy(status, 1, 3) + ", " +
+          inttostr(size) + " bytes | q=" + inttostr(waiting) + " served=" + inttostr(served) +
+          " drop=" + inttostr(dropped));
+
+  // Closing with something of the request unread would take the answer away
+  // from the client again.
+  for (int i = 0; i < 100 && status != "200 OK" && socketpoll(c, 50, 1) > 0; i++) {
+    mstream rest = socketreceive(c, 65536);
+    if (rest == NULL) break;
+    int over = mstreambuffer(rest) == "";
+    mstreamfree(&rest);
+    if (over) break;
+  }
 }
+
+// ---- Threads ----
+
 void worker() {
   while (1) {
     int c = dequeue();
-    if (c >= 0) {
-      serveConn(c);
-      lock(qmu); GServed = GServed + 1; unlock(qmu);
-    } else {
+    if (c < 0) {
       delay(10);
+      continue;
     }
+    serveConnection(c);
+    socketclose(c);
   }
 }
 
 void heartbeat() {
-  int prevServed = 0;
+  int before = 0;
   while (1) {
-    delay(60000); // ~60s
-    int depth = 0, served = 0, enq = 0, drop = 0, acc = 0, cap = 0, thr = 0;
-    lock(qmu);
-      depth = qCount; served = GServed; enq = GEnqueued; drop = GDropped; acc = GAccepted; cap = QCap; thr = MaxThreads;
-    unlock(qmu);
-    int dps = served - prevServed;
-    prevServed = served;
-    if (LogEnabled) {
-      fprintf(LogFile, "%s [HB] q=%d/%d thr=%d accepted=%d enq=%d served=%d drop=%d dps=%d\n",
-              timestamp(), depth, cap, thr, acc, enq, served, drop, dps);
-      fflush(LogFile);
+    delay(60000);
+    int waiting = 0, accepted = 0, served = 0, dropped = 0;
+    lock(Lock);
+    waiting = Waiting; accepted = Accepted; served = Served; dropped = Dropped;
+    unlock(Lock);
+    logLine("[HB] q=" + inttostr(waiting) + "/" + inttostr(QueueSize) + " thr=" + inttostr(Threads) +
+            " accepted=" + inttostr(accepted) + " served=" + inttostr(served) + " drop=" + inttostr(dropped) +
+            " in this minute=" + inttostr(served - before));
+    before = served;
+  }
+}
+
+// ---- Start ----
+
+// The whole number S, or -1 if it is none.
+int numberIn(str s) {
+  int n = 0, wrong = 0;
+  val(s, &n, &wrong);
+  return wrong == 0 && s != "" && n >= 0 ? n : -1;
+}
+
+int between(int n, int least, int most) {
+  return n < least ? least : n > most ? most : n;
+}
+
+int readArguments() {
+  int given = paramcount(), port = -1;
+  for (int i = 1; i <= given && i <= 2; i++) {
+    str argument = paramstr(i);
+    int n = numberIn(argument);
+    if (n >= 0 && port < 0) {
+      port = n;
+    } else if (RootDir == "" && argument != "") {
+      RootDir = argument;
     } else {
-      printf("%s [HB] q=%d/%d thr=%d accepted=%d enq=%d served=%d drop=%d dps=%d\n",
-             timestamp(), depth, cap, thr, acc, enq, served, drop, dps);
-      fflush();
+      given = 5;
     }
   }
-}
-
-str fsTrimTrailingSlashes(str path) {
-  int len = length(path);
-  while (len > 1 && copy(path, len, 1) == "/") {
-    path = copy(path, 1, len - 1);
-    len = len - 1;
+  if (given >= 3) Threads = between(numberIn(paramstr(3)), 1, MaxThreads);
+  if (given >= 4) QueueSize = between(numberIn(paramstr(4)), 8, MaxQueue);
+  if (given > 4) {
+    fprintf(stderr, "usage: simple_web_server [port] [folder] [threads] [queue]\n");
+    return 0;
   }
-  if (len == 0) return "";
-  return path;
-}
-
-str fsStripLeadingCurrent(str path) {
-  while (length(path) >= 2) {
-    str first = copy(path, 1, 1);
-    str second = copy(path, 2, 1);
-    if (first != "." || (second != "/" && second != "\\")) {
-      break;
-    }
-    if (length(path) == 2) {
-      return "";
-    }
-    path = copy(path, 3, length(path) - 2);
+  if (port == 0 || port > 65535) {
+    fprintf(stderr, "simple_web_server: %d is no port, they go from 1 to 65535\n", port);
+    return 0;
   }
-  return path;
-}
-
-str fsNormalizePath(str path) {
-  if (strlen(path) == 0) return "";
-  if (copy(path, 1, 1) == "/") return fsTrimTrailingSlashes(path);
-  str cleaned = fsStripLeadingCurrent(path);
-  str pwd = getenv("PWD");
-  if (strlen(pwd) == 0) {
-    return fsTrimTrailingSlashes(cleaned);
-  }
-  str base = fsTrimTrailingSlashes(pwd);
-  if (strlen(cleaned) == 0) {
-    return base;
-  }
-  if (strlen(base) == 0) {
-    return fsTrimTrailingSlashes(cleaned);
-  }
-  if (strlen(base) == 1 && copy(base, 1, 1) == "/") {
-    return fsTrimTrailingSlashes(base + cleaned);
-  }
-  return fsTrimTrailingSlashes(base + "/" + cleaned);
-}
-
-str fsPathDirname(str path) {
-  if (strlen(path) == 0) return "";
-  str cleaned = fsTrimTrailingSlashes(path);
-  int len = length(cleaned);
-  if (len == 0) return "";
-  if (len == 1 && copy(cleaned, 1, 1) == "/") return "/";
-  int i = len;
-  while (i > 0 && copy(cleaned, i, 1) != "/") i = i - 1;
-  if (i <= 0) return "";
-  if (i == 1) return "/";
-  return fsTrimTrailingSlashes(copy(cleaned, 1, i - 1));
-}
-
-str fsPathJoin(str base, str rel) {
-  if (strlen(rel) == 0) return fsTrimTrailingSlashes(base);
-  if (strlen(base) == 0) return rel;
-  str normalizedBase = fsTrimTrailingSlashes(base);
-  if (copy(rel, 1, 1) == "/") {
-    if (strlen(normalizedBase) == 1 && copy(normalizedBase, 1, 1) == "/") {
-      return rel;
-    }
-    return normalizedBase + rel;
-  }
-  if (strlen(normalizedBase) == 1 && copy(normalizedBase, 1, 1) == "/") {
-    return normalizedBase + rel;
-  }
-  return normalizedBase + "/" + rel;
-}
-
-int fsPathExists(str path) {
-  if (strlen(path) == 0) return 0;
-  if (fileexists(path)) return 1;
-  if (isDirectory(path)) return 1;
-  return 0;
-}
-
-int dirIsEmpty(str path) {
-  if (!isDirectory(path)) return 1;
-  str name = findfirst(path);
-  while (name != "") {
-    if (name != "." && name != "..") return 0;
-    name = findnext();
+  if (port > 0) Port = port;
+  if (RootDir == "") {
+    RootDir = defaultFolder();
+  } else if (!isFolder(RootDir)) {
+    fprintf(stderr, "simple_web_server: there is no folder '%s'\n", RootDir);
+    return 0;
   }
   return 1;
 }
 
-str resolveAssetRoot() {
-  str candidate = ConfiguredAssetRoot;
-  str placeholder = "@PSCAL_INSTALL_ROOT_RESOLVED@";
-  int placeholderLen = length(placeholder);
-  int idx = pos(placeholder, candidate);
-  if (idx > 0) {
-    str envRoot = getenv("PSCAL_INSTALL_ROOT_RESOLVED");
-    if (envRoot == "") envRoot = getenv("PSCAL_INSTALL_ROOT");
-    if (envRoot != "") {
-      str prefix = idx > 1 ? copy(candidate, 1, idx - 1) : "";
-      str suffix = "";
-      int suffixStart = idx + placeholderLen;
-      if (suffixStart <= length(candidate)) {
-        suffix = copy(candidate, suffixStart, length(candidate) - suffixStart + 1);
-      }
-      candidate = fsNormalizePath(prefix + envRoot + suffix);
-    } else {
-      candidate = "";
-    }
-  } else {
-    candidate = fsNormalizePath(candidate);
-  }
-  if (candidate != "" && isDirectory(candidate)) return candidate;
-
-  str envAsset = fsNormalizePath(getenv("PSCAL_ASSET_ROOT"));
-  if (envAsset != "" && isDirectory(envAsset)) return envAsset;
-
-  str installBase = getenv("PSCAL_INSTALL_ROOT_RESOLVED");
-  if (installBase == "") installBase = getenv("PSCAL_INSTALL_ROOT");
-  installBase = fsNormalizePath(installBase);
-  if (installBase != "") {
-    str fallback = fsPathJoin(installBase, "misc/htdocs");
-    if (isDirectory(fallback)) return fallback;
-    fallback = fsPathJoin(installBase, "lib/misc/simple_web_server/htdocs");
-    if (isDirectory(fallback)) return fallback;
-  }
-
-  str local = fsNormalizePath("lib/misc/simple_web_server/htdocs");
-  if (local != "" && isDirectory(local)) return local;
-  local = fsNormalizePath("misc/htdocs");
-  if (local != "" && isDirectory(local)) return local;
-
-  if (isDirectory("/usr/local/pscal/misc/htdocs")) return "/usr/local/pscal/misc/htdocs";
-  if (isDirectory("/usr/local/pscal/lib/misc/simple_web_server/htdocs")) {
-    return "/usr/local/pscal/lib/misc/simple_web_server/htdocs";
-  }
-  if (isDirectory("/usr/local/share/pscal/misc/htdocs")) {
-    return "/usr/local/share/pscal/misc/htdocs";
-  }
-  return "";
-}
-
-str fsDefaultInstallRoot() {
-  str scriptPath = fsNormalizePath(paramstr(0));
-  if (strlen(scriptPath) == 0) return "";
-  str dir = fsPathDirname(scriptPath);
-  if (strlen(dir) == 0) return "";
-  dir = fsPathDirname(dir);
-  if (strlen(dir) == 0) return "";
-  dir = fsPathDirname(dir);
-  if (strlen(dir) == 0) return "";
-  dir = fsPathDirname(dir);
-  return dir;
-}
-
-void initFiles() {
-  /* Prefer sandbox-aware docroot; fall back to legacy /var/htdocs or temp. */
-  str root = resolveDocRoot();
-  RootDir = root;
-  int preexisting = isDirectory(RootDir);
-  IndexPath = RootDir + "/index.html";
-  Body = "<html><body>Hello from the CLike web server</body></html>";
-  if (LogEnabled) {
-    fprintf(LogFile, "initFiles: RootDir=%s preexisting=%d indexExists=%d
-",
-            RootDir, preexisting, fileexists(IndexPath));
-    fflush(LogFile);
-  } else {
-    printf("initFiles: RootDir=%s preexisting=%d indexExists=%d
-",
-           RootDir, preexisting, fileexists(IndexPath));
-    fflush();
-  }
-
-  // If the directory already exists (populated or not), avoid copying bundle assets.
-  // This prevents iOS/iPadOS runs from failing when RuntimeAssetInstaller or a prior
-  // launch has already materialized /var/htdocs.
-  if (preexisting) {
-    if (LogEnabled) {
-      fprintf(LogFile, "Docroot %s already exists; skipping asset copy.\n", RootDir);
-      fflush(LogFile);
-    }
-    // Do not attempt any writes when the docroot already exists; on iOS this
-    // location may be read-only for the process even though the files are present.
-    return;
-  }
-
-  mkdir(RootDir);
-  str source = resolveAssetRoot();
-  // Avoid copying from the same directory or overwriting populated roots.
-  if (source == RootDir) {
-    if (LogEnabled) { fprintf(LogFile, "Asset root is already the docroot; skip copy.\n"); fflush(LogFile); }
-    source = "";
-  }
-  int copied = 0;
-  int sample_exists = fileexists(IndexPath);
-  if (!sample_exists && strlen(source) > 0 && isDirectory(source)) {
-    copied = copyDirectory(source, RootDir);
-    sample_exists = fileexists(IndexPath);
-  }
-  if (strlen(source) > 0) {
-    if (LogEnabled) { fprintf(LogFile, "Asset root: %s\n", source); fflush(LogFile); }
-    /* Silence when not redirected: avoid spamming terminal */
-  } else {
-    if (LogEnabled) { fprintf(LogFile, "Asset root: (fallback inline page)\n"); fflush(LogFile); }
-  }
-  if (!copied && strlen(source) > 0) {
-    if (LogEnabled) { fprintf(LogFile, "Warning: copyDirectory failed from %s (copied=%d)\n", source, copied); fflush(LogFile); }
-  }
-  // Fallback: ensure at least a basic index exists if copy failed or missing.
-  if (!fileexists(IndexPath)) {
-    GFile = fopen(IndexPath, "w");
-    fprintf(GFile, "%s\n", Body);
-    fclose(GFile);
-    if (LogEnabled) { fprintf(LogFile, "Using inline default index page.\n"); fflush(LogFile); }
-    else { printf("Using inline default index page.\n"); fflush(); }
-  } else {
-    if (copied) {
-      if (LogEnabled) { fprintf(LogFile, "Copied sample site into %s\n", RootDir); fflush(LogFile); }
-      else { printf("Copied sample site into %s\n", RootDir); fflush(); }
-    } else if (LogEnabled) {
-      fprintf(LogFile, "Sample site already present in %s; skipping copy.\n", RootDir);
-      fflush(LogFile);
-    }
-  }
-}
-
 int main() {
-  logInit();
-  initFiles();
-  qinit();
-  // Optional: read port and root dir from args: [port] [rootdir]
-  if (paramcount() >= 1) {
-    str a1 = paramstr(1);
-    int parsed = 0; int code = -1;
-    val(a1, &parsed, &code);
-    if (code == 0 && parsed > 0 && parsed < 65536) {
-      Port = parsed;
-      if (paramcount() >= 2) {
-        RootDir = paramstr(2);
-        IndexPath = RootDir + "/index.html";
-      }
-    } else {
-      // First arg is root dir
-      RootDir = a1;
-      IndexPath = RootDir + "/index.html";
-      if (paramcount() >= 2) {
-        str a2 = paramstr(2);
-        parsed = 0; code = -1;
-        val(a2, &parsed, &code);
-        if (code == 0 && parsed > 0 && parsed < 65536) Port = parsed;
-      }
-    }
-    // Ensure directory exists and index.html present
-    mkdir(RootDir);
-    if (!fileexists(IndexPath)) {
-      GFile = fopen(IndexPath, "w");
-      fprintf(GFile, "%s\n", Body);
-      fclose(GFile);
-    }
-    // Optional: threads and queue capacity
-    if (paramcount() >= 3) {
-      int parsedT = 0; int codeT = -1;
-      val(paramstr(3), &parsedT, &codeT);
-      if (codeT == 0 && parsedT > 0 && parsedT <= 64) MaxThreads = parsedT;
-    }
-    if (paramcount() >= 4) {
-      int parsedQ = 0; int codeQ = -1;
-      val(paramstr(4), &parsedQ, &codeQ);
-      if (codeQ == 0) {
-        if (parsedQ < 8) parsedQ = 8;
-        if (parsedQ > MaxQueueCapacity) parsedQ = MaxQueueCapacity;
-        lock(qmu); QCap = parsedQ; qHead = 0; qTail = 0; qCount = 0; unlock(qmu);
-      }
-    }
-  }
-  if (LogEnabled) {
-    fprintf(LogFile, "Serving %s on http://%s.0.0.1:%d\n", IndexPath, BindAddr, Port);
-    fprintf(LogFile, "Root: %s\n", RootDir);
-    fflush(LogFile);
-  } else {
-    printf("Serving %s on http://%s:%d\n", IndexPath, BindAddr, Port);
-    printf("Root: %s\n", RootDir);
-    fflush();
-  }
+  if (!readArguments()) return 2;
 
-  int srv = socketcreate(0);
-  if (srv < 0) {
-    if (LogEnabled) { fprintf(LogFile, "socketcreate failed\n"); fflush(LogFile); }
-    else { printf("socketcreate failed\n"); fflush(); }
+  int server = socketcreate(0);
+  if (server < 0 || socketbindaddr(server, BindAddr, Port) != 0 || socketlisten(server, 16) != 0) {
+    fprintf(stderr, "simple_web_server: can't listen on %s:%d. Is the port taken, or below 1024?\n", BindAddr, Port);
     return 1;
   }
-  // Bind and listen; current API binds all interfaces (INADDR_ANY)
-  // Bind explicitly to localhost by default
-  int bindrc = socketbindaddr(srv, BindAddr, Port);
-  if (bindrc != 0) {
-    if (LogEnabled) { fprintf(LogFile, "socketbind failed: %d\n", socketlasterror()); fflush(LogFile); }
-    else { printf("socketbind failed: %d\n", socketlasterror()); fflush(); }
-    return 1;
-  }
-  if (socketlisten(srv, 16) != 0) {
-    if (LogEnabled) { fprintf(LogFile, "socketlisten failed: %d\n", socketlasterror()); fflush(LogFile); }
-    else { printf("socketlisten failed: %d\n", socketlasterror()); fflush(); }
-    return 1;
-  }
-  if (LogEnabled) { fprintf(LogFile, "Waiting for connections... (Ctrl+C to quit)\n"); fflush(LogFile); }
-  else { printf("Waiting for connections... (Ctrl+C to quit)\n"); fflush(); }
-  // Heartbeat: periodically report metrics
+  printf("Serving %s on http://%s:%d/\n", RootDir == "" ? "one page of its own" : RootDir, BindAddr, Port);
+  printf("Waiting for connections... (Ctrl+C to quit)\n");
+  fflush();
+
+  Lock = mutex();
   spawn heartbeat();
-  // Start worker pool
-  int i = 0;
-  while (i < MaxThreads) { spawn worker(); i = i + 1; }
+  for (int i = 0; i < Threads; i++) spawn worker();
   while (1) {
-    int c = socketaccept(srv);
-    if (c >= 0) {
-      lock(qmu); GAccepted = GAccepted + 1; unlock(qmu);
-      // Backpressure: retry enq a few times, then drop
-      int tries = 0; int ok = 0;
-      while (tries < 5) {
-        ok = enqueue(c);
-        if (ok) break;
-        delay(10);
-        tries = tries + 1;
-      }
-      if (!ok) {
-        socketclose(c);
-        lock(qmu); GDropped = GDropped + 1; unlock(qmu);
-      }
-    } else {
-      // Small sleep to avoid busy loop on transient errors
+    int c = socketaccept(server);
+    if (c < 0) {
+      delay(10);   // too many open files, say: better in a moment
+      continue;
+    }
+    lock(Lock);
+    Accepted++;
+    unlock(Lock);
+    int taken = enqueue(c);
+    for (int tries = 0; !taken && tries < 5; tries++) {
       delay(10);
+      taken = enqueue(c);
+    }
+    if (!taken) {
+      socketsend(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      socketclose(c);
+      lock(Lock);
+      Dropped++;
+      unlock(Lock);
     }
   }
-  socketclose(srv);
   return 0;
 }

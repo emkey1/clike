@@ -47,7 +47,7 @@ The language supports a variety of built-in data types:
 | `long`, `long long` | `TYPE_INT64` | 64-bit signed integer. |
 | `float` | `TYPE_FLOAT` | 32-bit floating-point number. |
 | `double` | `TYPE_DOUBLE` | 64-bit floating-point number. |
-| `long double` | `TYPE_LONG_DOUBLE` | Extended precision floating-point number. |
+| `long double` | `TYPE_LONG_DOUBLE` | The machine's longest real: the same as a `double` on a Mac, an iPhone or an iPad, longer on Linux. There `0.1l` has all its digits and `0.1` those of a `double`, as in C. |
 | `char` | `TYPE_CHAR` | One byte, 0 to 255: `char` is unsigned. Put a character outside that range in an `int` or a `str`. |
 | `byte`, `uint8` | `TYPE_BYTE`, `TYPE_UINT8` | 8-bit unsigned integer. |
 | `word`, `uint16` | `TYPE_WORD`, `TYPE_UINT16` | 16-bit unsigned integer. |
@@ -202,7 +202,7 @@ int main() {
 }
 ```
 
-The program starts in `main`, which has no parameters: `paramcount()` and `paramstr(i)` give the program's arguments. What an `int main()` returns is the program's exit status. If it returns 0 although a run-time error ended one of the program's threads, the status is 1; `exit(0)` gives 0 in any case.
+The program starts in `main`, which has no parameters: `paramcount()` and `paramstr(i)` give the program's arguments, and `paramstr(0)` is the file the program is in. What an `int main()` returns is the program's exit status. If it returns 0 although a run-time error ended one of the program's threads, the status is 1; `exit(0)` gives 0 in any case.
 
 ### **Structs**
 
@@ -297,6 +297,8 @@ Strings are edited with functions that return a new string; positions count from
 | `strdelete(s, pos, n)` | `s` without the `n` characters from position `pos` |
 
 `readln(x)` reads one line of standard input into its variables, as many as there are: a `str` takes the rest of the line as it is, blanks included, and a number the next one on the line. With a `text` file first, as in `readln(f, s)`, it reads from that file. `scanf(x)` does the same and skips the blanks before a word. `eof()` is true at the end of standard input, and `eof(f)` at the end of a file.
+
+`remove(path)` deletes a file or an empty folder, and `rename(from, to)` gives one another name. As in C they return 0, or -1 if that didn't work; `strerror(ioresult())` then says why. With a `text` variable in place of the path they delete or rename the file it is assigned to and return nothing.
 
 `getenv(name)` reads an environment variable and `realtimeclock()` gives the time in seconds, for measuring how long something takes.
 

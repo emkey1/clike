@@ -21,6 +21,8 @@ Launch the REPL:
 build/bin/clike-repl
 ```
 
+It takes no arguments but `-h` or `--help` and `-v` or `--version`.
+
 Each line you enter is wrapped in a minimal `int main()` function and executed immediately, so a line cannot declare a function or import a file, and its variables are gone after it. A line that is an expression shows its value.
 
 ## Example usage

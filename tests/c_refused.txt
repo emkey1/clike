@@ -357,7 +357,132 @@ int half(int n) { return n / 2;
 #import "half.cl"
 int main() { return half(4); }
 === refused
-in the import 'half.cl'
+at line 2, column 1 of half.cl: expected '}', found the end of the file
+
+## a wrong name inside an import
+--- half.cl
+
+int half(int n) { return undefd; }
+--- main.cl
+#import "half.cl"
+int main() { return half(4); }
+=== refused
+undefined variable 'undefd' at line 2, column 26 of half.cl
+
+## a division by zero inside an import
+--- half.cl
+
+int part(int n) {
+  return 4 / n;
+}
+--- main.cl
+import "half.cl";
+int main() { return part(0); }
+=== refused
+half.cl:3: Runtime Error: Integer division by zero.
+
+## the line of an error behind an included file
+--- part.h
+int one() {
+  return 1;
+}
+--- main.cl
+#include "part.h"
+int main() {
+  return undefd;
+}
+=== refused
+Scope error: undefined variable 'undefd' at line 3, column 10
+Compilation halted
+
+## an error inside an included file
+--- part.h
+int one() {
+  return undefd;
+}
+--- main.cl
+#include "part.h"
+int main() {
+  return one();
+}
+=== refused
+Scope error: undefined variable 'undefd' at line 2, column 10 of part.h
+
+## a syntax error behind an included file that includes another
+--- inner.h
+int two() { return 2; }
+// the last line
+--- part.h
+#include "inner.h"
+int one() { return 1; }
+--- main.cl
+#include "part.h"
+
+int main() {
+  return one() + ;
+}
+=== refused
+Parse error at line 4, column 18: expected an expression, found ';'
+
+## a syntax error in an included file, behind the one it includes
+--- inner.h
+int two() { return 2; }
+--- part.h
+
+#include "inner.h"
+int one() { return 1 }
+--- main.cl
+#include "part.h"
+int main() { return one(); }
+=== refused
+Parse error at line 3, column 22 of part.h: expected ';', found '}'
+
+## a division by zero behind an included file
+--- part.h
+int one() {
+
+  return 1;
+}
+--- main.cl
+#include "part.h"
+int main() {
+  int none = one() - 1;
+  return 7 / none;
+}
+=== refused
+Line: 4
+
+## a division by zero inside an included file
+--- part.h
+int part(int n) {
+  return 4 / n;
+}
+--- main.cl
+#include "part.h"
+int main() { return part(0); }
+=== refused
+part.h:2: Runtime Error: Integer division by zero.
+
+## #ifdef without #endif in an included file
+--- part.h
+
+#ifdef THIS
+--- main.cl
+#include "part.h"
+int main() { return 0; }
+=== refused
+Preprocessor error at line 2 of part.h: this #ifdef has no #endif
+
+## #include of a file that isn't there, in an import
+--- half.cl
+
+#include "missing.h"
+int half(int n) { return n / 2; }
+--- main.cl
+#import "half.cl"
+int main() { return half(4); }
+=== refused
+Preprocessor error at line 2 of half.cl: could not open './missing.h': No such file or directory
 
 ## a pointer to one variable that moves on
 int main() {

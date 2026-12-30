@@ -411,7 +411,6 @@ static PSCAL_THREAD_LOCAL int breakDepth = 0;       // Loops and switches
 static PSCAL_THREAD_LOCAL int hoistedCount = 0;
 static PSCAL_THREAD_LOCAL bool inSwitch = false;    // Checking the direct statements of a switch
 static PSCAL_THREAD_LOCAL ASTNodeClike *currentFunction = NULL;
-static PSCAL_THREAD_LOCAL const char *currentFile = NULL; // The imported file being checked
 
 static void *growTable(void *items, int count, int *capacity, size_t size) {
     if (count < *capacity) return items;
@@ -437,9 +436,7 @@ static void problem(const char *kind, const ClikeToken *at, const char *format, 
     va_start(args, format);
     vfprintf(stderr, format, args);
     va_end(args);
-    fprintf(stderr, " at line %d, column %d", at->line, at->column);
-    if (currentFile) fprintf(stderr, " of %s", currentFile);
-    fputc('\n', stderr);
+    fprintf(stderr, " at %s\n", pscalPlaceName(at->line, at->column));
     clike_error_count++;
 }
 
@@ -1182,7 +1179,8 @@ static ClikeType checkDeref(ASTNodeClike *n) {
 static bool argumentIs(char kind, ASTNodeClike *arg) {
     ClikeType t = arg->ctype;
     if (isUnknown(&t)) return true;
-    bool text = clikeIsText(&t) || clikeIsCharPointer(&t) || clikeIsCharArray(&t) || (clikeIsInt(&t) && t.base == TYPE_CHAR);
+    bool text = clikeIsText(&t) || clikeIsCharPointer(&t) || clikeIsCharArray(&t) ||
+                (isPlain(&t) && (t.base == TYPE_CHAR || t.base == TYPE_WIDECHAR)); // "a" and "ä" are characters
     switch (kind) {
         case 'i': return clikeIsInt(&t);
         case 's': return text;
@@ -1268,6 +1266,15 @@ static ClikeType checkCall(ASTNodeClike *n) {
         else if (n->child_count == 1 && !argumentIs('i', n->children[0])) problem("Type", &n->token, "exit argument must be an integer");
         return clikeScalar(TYPE_VOID);
     }
+    const bool rename = strcasecmp(name, "rename") == 0;
+    if (rename || strcasecmp(name, "remove") == 0) {
+        // C's take paths and return an int. With a file variable it is Pascal's erase or rename.
+        const bool file = n->child_count > 0 && n->children[0]->ctype.base == TYPE_FILE;
+        bool right = n->child_count == (rename ? 2 : 1);
+        for (int i = file; right && i < n->child_count; i++) right = argumentIs('s', n->children[i]);
+        if (!right) problem("Type", &n->token, "%s expects %s", name, rename ? "(from:string, to:string)" : "(path:string)");
+        return clikeScalar(file ? TYPE_VOID : TYPE_INT32);
+    }
     if (strcasecmp(name, "taskspawn") == 0 && n->child_count < 1) {
         problem("Type", &n->token, "taskspawn expects at least 1 argument (a procedure or closure)");
     }
@@ -1298,8 +1305,8 @@ static ClikeType checkSpawn(ASTNodeClike *n) {
     ClikeType result = check(n->left);
     if (!isVoid(&result) && !isUnknown(&result)) problem("Type", &n->left->token, "spawned function must return void");
     if (n->left->child_count > 0) {
-        fprintf(stderr, "Type warning: arguments to spawned function ignored at line %d, column %d\n", n->left->token.line,
-                n->left->token.column);
+        fprintf(stderr, "Type warning: arguments to spawned function ignored at %s\n",
+                pscalPlaceName(n->left->token.line, n->left->token.column));
         clike_warning_count++;
     }
     return clikeScalar(TYPE_INT32);
@@ -1686,8 +1693,8 @@ static void checkSignature(ASTNodeClike *decl) {
     if (!known || known->decl == decl || isBuiltinName(name)) return;
     checkSignature(known->decl);
     if (!sameSignature(decl, known->decl)) {
-        problem("Scope", name, "'%.*s' is declared with other types at line %d", name->length, name->lexeme,
-                known->decl->token.line);
+        problem("Scope", name, "'%.*s' is declared with other types at %s", name->length, name->lexeme,
+                pscalPlaceName(known->decl->token.line, 0));
     }
 }
 
@@ -1740,9 +1747,8 @@ static void loadImports(ASTNodeClike *tree, const char *importer) {
         char *path = resolveImportPath(name, importer);
         char *source = path ? pscalReadTextFile(path, NULL) : NULL;
         if (!source) {
-            fprintf(stderr, "Could not open import '%s'", name);
-            if (importer && currentFile) fprintf(stderr, " of %s", importer);
-            fputc('\n', stderr);
+            const char *file = pscalFileOfLine(import->token.line);
+            fprintf(stderr, "Could not open import '%s'%s%s\n", name, file ? " of " : "", file ? file : "");
             clike_error_count++;
             free(path);
             continue;
@@ -1758,18 +1764,13 @@ static void loadImports(ASTNodeClike *tree, const char *importer) {
             continue;
         }
         PUSH(importsSeen, real);
-        int errors = clike_error_count;
-        char *text = clikePreprocess(source, path);
+        char *text = clikePreprocess(source, path, true);
         free(source);
         ParserClike parser;
         initParserClike(&parser, text ? text : "");
         ASTNodeClike *module = parseProgramClike(&parser);
         freeParserClike(&parser);
-        if (clike_error_count > errors) fprintf(stderr, "  in the import '%s'\n", path);
-        const char *outer_file = currentFile;
-        currentFile = path;
         loadImports(module, path);
-        currentFile = outer_file;
         PUSH(modules, (Module){path, text, module});
     }
 }
@@ -1790,11 +1791,7 @@ ASTNodeClike *clikeModuleTree(int index) {
 
 // Runs `each` on the trees of the imports and then of the program.
 static void forEachTree(ASTNodeClike *program, void (*each)(ASTNodeClike *tree)) {
-    for (int i = 0; i < modules.count; i++) {
-        currentFile = modules.items[i].path;
-        each(modules.items[i].tree);
-    }
-    currentFile = NULL;
+    for (int i = 0; i < modules.count; i++) each(modules.items[i].tree);
     each(program);
 }
 
@@ -1840,7 +1837,6 @@ static void clearTables(void) {
     scopeStart = loopDepth = breakDepth = hoistedCount = 0;
     inSwitch = false;
     currentFunction = NULL;
-    currentFile = NULL;
 }
 
 void analyzeSemanticsClike(ASTNodeClike *program, const char *current_path) {

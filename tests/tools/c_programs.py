@@ -9,12 +9,14 @@ A file holds one section per program:
     what it writes to stdout
 
 A program CLike must refuse ends in `=== refused` and a text its message has to contain. A program of
-several files has a line `--- name.cl` before each of them, and main.cl is the one that runs.
+several files has a line `--- name.cl` before each of them, and main.cl is the one that runs. One that
+needs the network is left out where CLike was built without libcurl.
 
-usage: c_programs.py CLIKE FILE... [--ways vm,cache,native,build] [--cc COMPILER [--update]]
+usage: c_programs.py CLIKE FILE... [--ways vm,cache,bundle,native,build] [--cc COMPILER [--update]]
 
---ways   how to run them: in the VM (the default), from the cache, translated to C with --native, and
-         as a program made with --build. The last two need a C compiler.
+--ways   how to run them: in the VM (the default), from the cache, as the one file that --bundle
+         writes, translated to C with --native, and as a program made with --build. The last two need
+         a C compiler.
 --cc     compares the expected output with what a C compiler's program writes, instead of running CLike.
          --update stores it in the file. `char` is unsigned in CLike, so it is here as well.
 """
@@ -27,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 
+NO_NETWORK = "this build omits libcurl-based networking"
 C_START = """#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -50,6 +53,7 @@ class Program:
         parts = re.split(r"^--- (\S+)\n", source, flags=re.M)
         self.files = dict(zip(parts[1::2], parts[2::2])) if len(parts) > 1 else {"main.cl": source}
         self.source = source
+        self.left_out = False
 
     def text(self):
         mark = "=== refused" if self.refused else "=== exit %d" % self.status if self.status else "==="
@@ -76,14 +80,19 @@ def with_clike(program, folder, env, args):
         "vm": [["--no-cache", "main.cl"]],
         "cache": [["main.cl"], ["main.cl"]],
         "native": [["--native", "--no-cache", "main.cl"]],
+        "bundle": [["--bundle", "-o", "main", "main.cl"]],
         "build": [["--build", "-o", "main", "main.cl"]],
     }
     for way in args.ways.split(","):
         for command in ways[way]:
             status, out, err = run([args.clike] + command, folder, env)
-            if way == "build" and status == 0:
+            if way in ("bundle", "build") and status == 0:
                 status, out, err = run([os.path.join(folder, "main")], folder, env)
-        if program.refused:
+        if way == "bundle" and "--bundle is not available" in err:
+            continue
+        if NO_NETWORK in err:
+            program.left_out = True
+        elif program.refused:
             if status == 0 or program.output.strip() not in err:
                 yield "%s: expected a refusal with\n%s\n    got status %s and\n%s" % (way, program.output.strip(), status, out + err)
         elif (status, out) != (program.status, program.output) or err:
@@ -131,19 +140,20 @@ def main():
     parser.add_argument("--update", action="store_true")
     args = parser.parse_args()
     args.clike = os.path.abspath(args.clike)
-    count = failed = 0
+    count = failed = left_out = 0
     with concurrent.futures.ThreadPoolExecutor(min(16, os.cpu_count() or 2)) as pool:
         for path in args.files:
             start, programs = read_programs(path)
             for program, problems in zip(programs, pool.map(lambda p: check(p, args), programs)):
                 count += 1
                 failed += bool(problems)
+                left_out += program.left_out
                 for problem in problems:
                     print("%s: %s\n  %s" % (os.path.basename(path), program.name, problem))
             if args.update:
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(start + "".join(p.text() for p in programs))
-    print("%d programs, %d failed" % (count, failed))
+    print("%d programs, %d failed%s" % (count, failed, ", %d left out without a network" % left_out if left_out else ""))
     return 1 if failed else 0
 
 

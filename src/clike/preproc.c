@@ -92,9 +92,14 @@ typedef struct {
 } Preprocessor;
 
 static void preprocError(const char *file, int line, const char *message, const char *detail) {
-    fprintf(stderr, "Preprocessor error at line %d%s%s: %s%s\n", line, file ? " of " : "", file ? file : "",
-            message, detail ? detail : "");
+    fprintf(stderr, "Preprocessor error at %s: %s%s\n", pscalPlaceName(pscalLineIn(file, line), 0), message, detail ? detail : "");
     clike_error_count++;
+}
+
+/* `#ifdef` with nothing to test, or too much. */
+static void checkCondition(const char *file, int line, const char *directive, const char *arg) {
+    char why[160];
+    if (preprocConditionIsWrong(directive, arg, why, sizeof(why))) preprocError(file, line, why, NULL);
 }
 
 static int findDefine(const Preprocessor *pp, const char *name) {
@@ -178,6 +183,12 @@ static void noteIncludedFile(const char *path) {
 
 static void preprocessText(Preprocessor *pp, const char *source, const char *dir, const char *file, int depth);
 
+static void markPlace(Preprocessor *pp, const char *file, int line) {
+    char mark[PSCAL_PLACE_MARK_SIZE];
+    pscalPlaceMark(mark, pscalLineIn(file, line), 1);
+    sbAppend(&pp->out, mark, strlen(mark));
+}
+
 static void includeFile(Preprocessor *pp, const char *arg, const char *dir, const char *file, int line, int depth) {
     size_t length = strlen(arg);
     if (length >= 2 && arg[0] == '<' && arg[length - 1] == '>') return; // The builtins need no header
@@ -195,12 +206,17 @@ static void includeFile(Preprocessor *pp, const char *arg, const char *dir, cons
     char *full = name[0] == '/' ? strdup(name) : joinPath(dir ? dir : ".", name);
     char *text = full ? pscalReadTextFile(full, NULL) : NULL;
     if (!text) {
-        fprintf(stderr, "Include error: could not open '%s': %s\n", full ? full : name, strerror(errno));
+        const char *why = strerror(errno);
+        fprintf(stderr, "Preprocessor error at %s: could not open '%s': %s\n", pscalPlaceName(pscalLineIn(file, line), 0),
+                full ? full : name, why);
         clike_error_count++;
     } else {
         noteIncludedFile(full);
         char *inner_dir = duplicateDirname(full);
+        markPlace(pp, full, 1);
         preprocessText(pp, text, inner_dir ? inner_dir : dir, full, depth + 1);
+        if (pp->out.data[pp->out.length - 1] != '\n') sbAppend(&pp->out, "\n", 1); // so that no comment hides the mark
+        markPlace(pp, file, line);
         free(inner_dir);
     }
     free(text);
@@ -277,6 +293,7 @@ static void preprocessText(Preprocessor *pp, const char *source, const char *dir
                     free(arg);
                     return;
                 }
+                checkCondition(file, line, word, arg);
                 bool holds = preprocConditionHolds(arg, pp->defines, pp->define_count) == (word[2] == 'd');
                 stack[top++] = (Conditional){active, holds, false, line};
                 active = active && holds;
@@ -287,6 +304,7 @@ static void preprocessText(Preprocessor *pp, const char *source, const char *dir
                     preprocError(file, line, in ? "a second #else, or a branch after it: #" : "no #ifdef for this #", word);
                 } else {
                     in->seen_else = strcmp(word, "else") == 0;
+                    if (!in->seen_else) checkCondition(file, line, word, arg);
                     bool holds = !in->taken &&
                                  (in->seen_else || preprocConditionHolds(arg, pp->defines, pp->define_count));
                     active = in->outer_active && holds;
@@ -315,7 +333,7 @@ static void preprocessText(Preprocessor *pp, const char *source, const char *dir
     if (top > 0) preprocError(file, stack[top - 1].line, "this #ifdef has no #endif", NULL);
 }
 
-char* clikePreprocess(const char *source, const char *source_path) {
+char* clikePreprocess(const char *source, const char *source_path, bool is_import) {
     if (!source) return NULL;
     Preprocessor pp;
     memset(&pp, 0, sizeof(pp));
@@ -323,7 +341,9 @@ char* clikePreprocess(const char *source, const char *source_path) {
     addDefine(&pp, "SDL_ENABLED");
 #endif
     char *dir = duplicateDirname(source_path);
-    preprocessText(&pp, source, dir, NULL, 0);
+    const char *file = is_import ? source_path : NULL; // The program's own has no name in messages
+    if (file) markPlace(&pp, file, 1);
+    preprocessText(&pp, source, dir, file, 0);
     free(dir);
     for (int i = 0; i < pp.define_count; i++) free((char *)pp.defines[i]);
     free(pp.defines);

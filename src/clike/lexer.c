@@ -1,4 +1,5 @@
 #include "clike/lexer.h"
+#include "core/utils.h"
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
@@ -76,7 +77,7 @@ static char peek(const ClikeLexer *lexer) {
 
 static char advance(ClikeLexer *lexer) {
     char c = lexer->src[lexer->pos++];
-    if (c == '\n') { lexer->line++; lexer->column = 1; }
+    if (c == '\n') { lexer->line = pscalNextLine(lexer->line); lexer->column = 1; }
     else lexer->column++;
     return c;
 }
@@ -160,14 +161,8 @@ static ClikeToken numberToken(ClikeLexer *lexer) {
     if (real) {
         if (others || unsigneds || longs + floats > 1) return badToken(lexer, &at, "bad suffix on a number");
         ClikeToken t = makeToken(lexer, &at, CLIKE_TOKEN_FLOAT_LITERAL);
-        t.float_val = strtod(start, NULL);
-        t.number_type = TYPE_DOUBLE;
-        if (floats) {
-            t.number_type = TYPE_FLOAT;
-            t.float_val = (double)strtof(start, NULL);
-        } else if (longs) {
-            t.number_type = TYPE_LONG_DOUBLE;
-        }
+        t.float_val = floats ? strtof(start, NULL) : longs ? strtold(start, NULL) : strtod(start, NULL);
+        t.number_type = floats ? TYPE_FLOAT : longs ? TYPE_LONG_DOUBLE : TYPE_DOUBLE;
         return t;
     }
 
@@ -316,7 +311,7 @@ static ClikeToken charToken(ClikeLexer *lexer) {
 static bool atLineStart(const ClikeLexer *lexer) {
     for (int i = lexer->pos; i > 0; i--) {
         char c = lexer->src[i - 1];
-        if (c == '\n') return true;
+        if (c == '\n' || c == PSCAL_PLACE_MARK) return true;
         if (c != ' ' && c != '\t' && c != '\r') return false;
     }
     return true;
@@ -340,7 +335,8 @@ static bool directive(ClikeLexer *lexer, ClikeToken *out) {
         return false;
     }
     advance(lexer);
-    if (at.pos == 0 && peek(lexer) == '!') {
+    int line, column;
+    if (at.pos == (int)pscalReadPlaceMark(lexer->src, &line, &column) && peek(lexer) == '!') { // the file's first line
         skipLine(lexer);
         return true;
     }
@@ -380,6 +376,8 @@ ClikeToken clikeNextToken(ClikeLexer *lexer) {
         ClikeLexer at = *lexer;
         if (c == '\0') return makeToken(lexer, &at, CLIKE_TOKEN_EOF);
         if (isspace((unsigned char)c)) { advance(lexer); continue; }
+        size_t mark = pscalReadPlaceMark(&lexer->src[lexer->pos], &lexer->line, &lexer->column);
+        if (mark) { lexer->pos += (int)mark; continue; }
         if (c == '\\' && (next == '\n' || next == '\r')) { advance(lexer); continue; }
         if (c == '#') {
             ClikeToken t;
