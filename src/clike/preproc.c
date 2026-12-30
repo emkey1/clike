@@ -1,5 +1,6 @@
 #include "clike/preproc.h"
 #include "clike/errors.h"
+#include "clike/macros.h"
 #include "core/preproc.h"
 #include "core/utils.h"
 #include <ctype.h>
@@ -9,36 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include "common/path_virtualization.h"
-
-typedef struct {
-    char *data;
-    size_t length;
-    size_t capacity;
-} StringBuilder;
-
-static void sbEnsureCapacity(StringBuilder *sb, size_t extra) {
-    if (!sb->data) {
-        sb->capacity = extra + 1;
-        sb->data = (char *)malloc(sb->capacity);
-        sb->length = 0;
-        return;
-    }
-    if (sb->length + extra + 1 <= sb->capacity) return;
-    size_t new_cap = sb->capacity ? sb->capacity : 16;
-    while (new_cap < sb->length + extra + 1) new_cap *= 2;
-    char *resized = (char *)realloc(sb->data, new_cap);
-    if (!resized) return;
-    sb->data = resized;
-    sb->capacity = new_cap;
-}
-
-static void sbAppend(StringBuilder *sb, const char *text, size_t len) {
-    if (!text || len == 0) return;
-    sbEnsureCapacity(sb, len);
-    if (!sb->data) return;
-    memcpy(sb->data + sb->length, text, len);
-    sb->length += len;
-}
 
 static char* joinPath(const char *dir, const char *file) {
     if (!file) return NULL;
@@ -78,17 +49,16 @@ static char* duplicateDirname(const char *path) {
 #define MAX_CONDITIONAL_DEPTH 64
 
 typedef struct {
-    bool outer_active; // What is around the #ifdef is kept
+    const char *word;  // The directive that starts it
+    bool outer_active; // What is around it is kept
     bool taken;        // One of its branches was
     bool seen_else;
     int line;
 } Conditional;
 
 typedef struct {
-    StringBuilder out;
-    const char **defines;
-    int define_count;
-    int define_capacity;
+    ClikeText out;
+    ClikeMacros *macros;
 } Preprocessor;
 
 static void preprocError(const char *file, int line, const char *message, const char *detail) {
@@ -102,50 +72,36 @@ static void checkCondition(const char *file, int line, const char *directive, co
     if (preprocConditionIsWrong(directive, arg, why, sizeof(why))) preprocError(file, line, why, NULL);
 }
 
-static int findDefine(const Preprocessor *pp, const char *name) {
-    for (int i = 0; i < pp->define_count; i++) {
-        if (strcmp(pp->defines[i], name) == 0) return i;
-    }
-    return -1;
-}
-
-static void addDefine(Preprocessor *pp, const char *name) {
-    if (findDefine(pp, name) >= 0) return;
-    if (pp->define_count == pp->define_capacity) {
-        int capacity = pp->define_capacity ? pp->define_capacity * 2 : 8;
-        const char **grown = (const char **)realloc(pp->defines, sizeof(char *) * (size_t)capacity);
-        if (!grown) return;
-        pp->defines = grown;
-        pp->define_capacity = capacity;
-    }
-    char *copy = strdup(name);
-    if (copy) pp->defines[pp->define_count++] = copy;
-}
-
-static void removeDefine(Preprocessor *pp, const char *name) {
-    int i = findDefine(pp, name);
-    if (i < 0) return;
-    free((char *)pp->defines[i]);
-    pp->defines[i] = pp->defines[--pp->define_count];
-}
-
-// What follows the directive's word on its line, without the blanks and the comment around it.
+// What follows the directive's word on its line, without the blanks around it; a comment is one blank, and a
+// line that ends in a backslash goes on in the next.
 static char *directiveArgument(const char *start, const char *end) {
-    while (start < end && isspace((unsigned char)*start)) start++;
-    bool quoted = false;
-    for (const char *c = start; c + 1 < end; c++) {
-        if (*c == '"') quoted = !quoted;
-        if (!quoted && c[0] == '/' && (c[1] == '/' || c[1] == '*')) {
-            end = c;
+    char *arg = (char *)malloc((size_t)(end - start) + 1);
+    if (!arg) return NULL;
+    size_t length = 0;
+    char quote = '\0';
+    for (const char *c = start; c < end; c++) {
+        char next = c + 1 < end ? c[1] : '\0';
+        if (*c == '\\' && (next == '\n' || (next == '\r' && c + 2 < end && c[2] == '\n'))) {
+            c += next == '\r' ? 2 : 1;
+        } else if (quote) {
+            if (*c == quote) quote = '\0';
+            else if (*c == '\\' && next) arg[length++] = *c++;
+            arg[length++] = *c;
+        } else if (*c == '/' && next == '/') {
             break;
+        } else if (*c == '/' && next == '*') {
+            for (c += 2; c < end && !(*c == '*' && c + 1 < end && c[1] == '/'); c++) {}
+            c++;
+            arg[length++] = ' ';
+        } else {
+            if (*c == '"' || (*c == '\'' && memchr(c + 1, '\'', (size_t)(end - c - 1)))) quote = *c;
+            if (length > 0 || !isspace((unsigned char)*c)) arg[length++] = *c;
         }
     }
-    while (end > start && isspace((unsigned char)end[-1])) end--;
-    size_t length = (size_t)(end - start);
-    char *arg = (char *)malloc(length + 1);
-    if (!arg) return NULL;
-    memcpy(arg, start, length);
+    while (length > 0 && isspace((unsigned char)arg[length - 1])) length--;
     arg[length] = '\0';
+    size_t blanks = strspn(arg, " \t");
+    memmove(arg, arg + blanks, length - blanks + 1);
     return arg;
 }
 
@@ -186,7 +142,7 @@ static void preprocessText(Preprocessor *pp, const char *source, const char *dir
 static void markPlace(Preprocessor *pp, const char *file, int line) {
     char mark[PSCAL_PLACE_MARK_SIZE];
     pscalPlaceMark(mark, pscalLineIn(file, line), 1);
-    sbAppend(&pp->out, mark, strlen(mark));
+    clikeTextAdd(&pp->out, mark, strlen(mark));
 }
 
 static void includeFile(Preprocessor *pp, const char *arg, const char *dir, const char *file, int line, int depth) {
@@ -215,7 +171,7 @@ static void includeFile(Preprocessor *pp, const char *arg, const char *dir, cons
         char *inner_dir = duplicateDirname(full);
         markPlace(pp, full, 1);
         preprocessText(pp, text, inner_dir ? inner_dir : dir, full, depth + 1);
-        if (pp->out.data[pp->out.length - 1] != '\n') sbAppend(&pp->out, "\n", 1); // so that no comment hides the mark
+        if (pp->out.data[pp->out.length - 1] != '\n') clikeTextAdd(&pp->out, "\n", 1); // so that no comment hides the mark
         markPlace(pp, file, line);
         free(inner_dir);
     }
@@ -254,101 +210,162 @@ static Inside openAtEnd(const char *c, const char *end, Inside in) {
     return in;
 }
 
+static bool conditionHolds(const Preprocessor *pp, const char *arg) {
+    int count;
+    const char **names = clikeMacroNames(pp->macros, &count);
+    return preprocConditionHolds(arg, names, count) || (isName(arg) && clikeIsDefined(pp->macros, arg));
+}
+
+// An #elif belongs to an #if, whose condition C knows, or to an #ifdef, which goes on with names.
+static bool branchHolds(Preprocessor *pp, const char *first, const char *word, const char *arg, const char *file, int line) {
+    bool expression = strcmp(first, "if") == 0 || strpbrk(arg, "()!<>=&|+-*/%~?") || isdigit((unsigned char)arg[0]);
+    if (expression) return clikeConditionIsTrue(pp->macros, arg, pscalLineIn(file, line));
+    checkCondition(file, line, word, arg);
+    return conditionHolds(pp, arg);
+}
+
+// Lines of the program without a directive between them, for the macros in them to be replaced at once: a call may
+// go over several.
+typedef struct {
+    const char *start;
+    const char *end;
+    int line;
+    bool in_comment;
+} Stretch;
+
+static void endStretch(Preprocessor *pp, Stretch *stretch, const char *file) {
+    if (stretch->start) {
+        clikeExpandMacros(pp->macros, stretch->start, (size_t)(stretch->end - stretch->start), pscalLineIn(file, stretch->line),
+                          stretch->in_comment, &pp->out);
+    }
+    stretch->start = NULL;
+}
+
+static bool endsInBackslash(const char *start, const char *end) {
+    if (end > start && end[-1] == '\r') end--;
+    return end > start && end[-1] == '\\';
+}
+
 static void preprocessText(Preprocessor *pp, const char *source, const char *dir, const char *file, int depth) {
     Conditional stack[MAX_CONDITIONAL_DEPTH];
     int top = 0;
     bool active = true;
     Inside in = IN_CODE;
-    int line = 0;
+    int next_line = 1;
+    Stretch stretch = {0};
 
     for (const char *p = source; *p;) {
         const char *start = p;
         while (*p && *p != '\n') p++;
         const char *end = p;
         if (*p == '\n') p++;
-        line++;
+        int line = next_line++, lines = 1;
 
         const char *c = start;
         while (c < end && (*c == ' ' || *c == '\t')) c++;
-        bool keep = active;
         Inside before = in;
-        in = openAtEnd(start, end, before);
-        if (in == IN_STRING && !active) in = IN_CODE; // Left out text may hold a lone quote
-        if (before == IN_CODE && c < end && *c == '#') {
-            c++;
-            while (c < end && (*c == ' ' || *c == '\t')) c++;
-            char word[16];
-            size_t length = 0;
-            while (c < end && isalpha((unsigned char)*c)) {
-                if (length + 1 < sizeof(word)) word[length++] = *c;
-                c++;
+        if (before != IN_CODE || c == end || *c != '#') {
+            in = openAtEnd(start, end, before);
+            if (in == IN_STRING && !active) in = IN_CODE; // Left out text may hold a lone quote
+            if (!active) {
+                if (*end == '\n') clikeTextAdd(&pp->out, "\n", 1);
+                continue;
             }
-            word[length] = '\0';
-            char *arg = directiveArgument(c, end);
-            if (!arg) return;
-            if (strcmp(word, "ifdef") == 0 || strcmp(word, "ifndef") == 0) {
-                keep = false;
-                if (top == MAX_CONDITIONAL_DEPTH) {
-                    preprocError(file, line, "too many #ifdefs inside one another", NULL);
-                    free(arg);
-                    return;
-                }
-                checkCondition(file, line, word, arg);
-                bool holds = preprocConditionHolds(arg, pp->defines, pp->define_count) == (word[2] == 'd');
-                stack[top++] = (Conditional){active, holds, false, line};
-                active = active && holds;
-            } else if (strcmp(word, "elif") == 0 || strcmp(word, "elseif") == 0 || strcmp(word, "else") == 0) {
-                keep = false;
-                Conditional *in = top > 0 ? &stack[top - 1] : NULL;
-                if (!in || in->seen_else) {
-                    preprocError(file, line, in ? "a second #else, or a branch after it: #" : "no #ifdef for this #", word);
-                } else {
-                    in->seen_else = strcmp(word, "else") == 0;
-                    if (!in->seen_else) checkCondition(file, line, word, arg);
-                    bool holds = !in->taken &&
-                                 (in->seen_else || preprocConditionHolds(arg, pp->defines, pp->define_count));
-                    active = in->outer_active && holds;
-                    if (holds) in->taken = true;
-                }
-            } else if (strcmp(word, "endif") == 0) {
-                keep = false;
-                if (top > 0) active = stack[--top].outer_active;
-                else preprocError(file, line, "no #ifdef for this #endif", NULL);
-            } else if (active && strcmp(word, "include") == 0) {
-                keep = false;
-                includeFile(pp, arg, dir, file, line, depth);
-            } else if (active && strcmp(word, "define") == 0 && isName(arg)) {
-                keep = false; // A name alone, as include guards have it. With a value, the lexer refuses it.
-                addDefine(pp, arg);
-            } else if (active && strcmp(word, "undef") == 0 && isName(arg)) {
-                keep = false;
-                removeDefine(pp, arg);
-            }
-            free(arg);
+            if (!stretch.start) stretch = (Stretch){start, p, line, before == IN_COMMENT};
+            stretch.end = p;
+            continue;
         }
-        if (keep) sbAppend(&pp->out, start, (size_t)(end - start));
-        else if (active && before == IN_CODE && in == IN_COMMENT) sbAppend(&pp->out, "/*", 2);
-        if (*end == '\n') sbAppend(&pp->out, "\n", 1);
+
+        endStretch(pp, &stretch, file);
+        // It goes on behind a backslash, and where a comment does
+        while ((in = openAtEnd(start, end, before)) == IN_COMMENT || endsInBackslash(start, end)) {
+            if (!*p) break;
+            while (*p && *p != '\n') p++;
+            end = p;
+            if (*p == '\n') p++;
+            next_line++;
+            lines++;
+        }
+        if (in == IN_STRING) in = IN_CODE;
+        bool keep = active;
+        c++;
+        while (c < end && (*c == ' ' || *c == '\t')) c++;
+        char word[16];
+        size_t length = 0;
+        while (c < end && isalpha((unsigned char)*c)) {
+            if (length + 1 < sizeof(word)) word[length++] = *c;
+            c++;
+        }
+        word[length] = '\0';
+        char *arg = directiveArgument(c, end);
+        if (!arg) return;
+        if (strcmp(word, "ifdef") == 0 || strcmp(word, "ifndef") == 0 || strcmp(word, "if") == 0) {
+            keep = false;
+            const char *kind = strcmp(word, "if") == 0 ? "if" : "ifdef";
+            if (top == MAX_CONDITIONAL_DEPTH) {
+                preprocError(file, line, "too many #ifdefs inside one another", NULL);
+                free(arg);
+                return;
+            }
+            bool holds = false;
+            if (strcmp(word, "if") != 0) {
+                checkCondition(file, line, word, arg);
+                holds = conditionHolds(pp, arg) == (word[2] == 'd');
+            } else if (active) {
+                holds = clikeConditionIsTrue(pp->macros, arg, pscalLineIn(file, line));
+            }
+            stack[top++] = (Conditional){kind, active, holds, false, line};
+            active = active && holds;
+        } else if (strcmp(word, "elif") == 0 || strcmp(word, "elseif") == 0 || strcmp(word, "else") == 0) {
+            keep = false;
+            Conditional *open = top > 0 ? &stack[top - 1] : NULL;
+            if (!open || open->seen_else) {
+                preprocError(file, line, open ? "a second #else, or a branch after it: #" : "no #if or #ifdef for this #", word);
+            } else {
+                open->seen_else = strcmp(word, "else") == 0;
+                bool holds = open->outer_active && !open->taken &&
+                             (open->seen_else || branchHolds(pp, open->word, word, arg, file, line));
+                active = holds;
+                if (holds) open->taken = true;
+            }
+        } else if (strcmp(word, "endif") == 0) {
+            keep = false;
+            if (top > 0) active = stack[--top].outer_active;
+            else preprocError(file, line, "no #if or #ifdef for this #endif", NULL);
+        } else if (active && strcmp(word, "include") == 0) {
+            keep = false;
+            includeFile(pp, arg, dir, file, line, depth);
+        } else if (active && strcmp(word, "define") == 0) {
+            keep = false;
+            clikeDefineMacro(pp->macros, arg, pscalLineIn(file, line));
+        } else if (active && strcmp(word, "undef") == 0) {
+            keep = false;
+            if (isName(arg)) clikeForgetMacro(pp->macros, arg);
+            else preprocError(file, line, "#undef needs one name", NULL);
+        }
+        free(arg);
+        if (keep) clikeTextAdd(&pp->out, start, (size_t)(end - start));
+        else if (active && in == IN_COMMENT) clikeTextAdd(&pp->out, "/*", 2);
+        if (*end == '\n') {
+            for (int i = keep ? 1 : lines; i > 0; i--) clikeTextAdd(&pp->out, "\n", 1);
+        }
     }
-    if (top > 0) preprocError(file, stack[top - 1].line, "this #ifdef has no #endif", NULL);
+    endStretch(pp, &stretch, file);
+    if (top > 0) preprocError(file, stack[top - 1].line, "this #", stack[top - 1].word[2] ? "ifdef has no #endif" : "if has no #endif");
 }
 
 char* clikePreprocess(const char *source, const char *source_path, bool is_import) {
     if (!source) return NULL;
-    Preprocessor pp;
-    memset(&pp, 0, sizeof(pp));
+    Preprocessor pp = {.macros = clikeNewMacros(source_path)};
+    if (!pp.macros) return NULL;
 #ifdef SDL
-    addDefine(&pp, "SDL_ENABLED");
+    clikeDefineMacro(pp.macros, "SDL_ENABLED 1", 1);
 #endif
     char *dir = duplicateDirname(source_path);
     const char *file = is_import ? source_path : NULL; // The program's own has no name in messages
     if (file) markPlace(&pp, file, 1);
     preprocessText(&pp, source, dir, file, 0);
     free(dir);
-    for (int i = 0; i < pp.define_count; i++) free((char *)pp.defines[i]);
-    free(pp.defines);
-    sbEnsureCapacity(&pp.out, 1);
-    if (!pp.out.data) return NULL;
-    pp.out.data[pp.out.length] = '\0';
-    return pp.out.data;
+    clikeFreeMacros(pp.macros);
+    return pp.out.data ? pp.out.data : strdup("");
 }

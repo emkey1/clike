@@ -1,0 +1,1398 @@
+What C has that CLike learned last: macros, enums, typedefs, unions, lists of values, static, goto, pointers to
+pointers and to functions, and C's library. gcc's programs write the same (see tools/c_programs.py).
+
+## #define with a value
+#define SIZE 10
+#define NAME "a name"
+#define HALF 0.5
+#define LETTER 'x'
+#define TWICE (SIZE * 2)
+int main() {
+  int a[SIZE];
+  for (int i = 0; i < SIZE; i++) a[i] = i * TWICE;
+  printf("%d %s %.2f %c %d\n", a[SIZE - 1], NAME, HALF, LETTER, TWICE);
+  return 0;
+}
+===
+180 a name 0.50 x 20
+
+## macros with parameters
+#define SQUARE(x) ((x) * (x))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define EMPTY()
+#define CALL(f, x) f(x)
+int inc(int n) { return n + 1; }
+int main() {
+  int x = 5;
+  printf("%d %d %d\n", SQUARE(3 + 1), MAX(x, 7), MAX(MAX(1, x), SQUARE(2)));
+  EMPTY() printf("%d %d\n", CALL(inc, 4), CALL(SQUARE, x));
+  printf("%d\n", MAX(inc((1, 2, x)),
+                     3));
+  return 0;
+}
+===
+16 7 5
+5 25
+6
+
+## # and ## in macros
+#define STR(x) #x
+#define XSTR(x) STR(x)
+#define JOIN(a, b) a##b
+#define XJOIN(a, b) JOIN(a, b)
+#define VERSION 3
+#define SHOW(e) printf("%s = %d\n", #e, e)
+int main() {
+  int value3 = 33, ab = 12;
+  printf("%s %s %s\n", STR(VERSION), XSTR(VERSION), STR("quo\"te" 'c' a  +   b));
+  printf("%d %d %d\n", JOIN(a, b), XJOIN(value, VERSION), JOIN(1, 2) + JOIN(0x, F));
+  SHOW(1 + 2 * 3);
+  SHOW(ab / 5);
+  return 0;
+}
+===
+VERSION 3 "quo\"te" 'c' a + b
+12 33 27
+1 + 2 * 3 = 7
+ab / 5 = 2
+
+## macros with any number of arguments
+#define LOG(...) printf(__VA_ARGS__)
+#define TAGGED(tag, format, ...) printf("[" tag "] " format "\n", ##__VA_ARGS__)
+#define FIRST(a, ...) a
+int main() {
+  LOG("%d-%d\n", 1, 2);
+  LOG("plain\n");
+  TAGGED("x", "no more");
+  TAGGED("y", "%d and %s", 4, "text");
+  printf("%d\n", FIRST(7, 8, 9));
+  return 0;
+}
+===
+1-2
+plain
+[x] no more
+[y] 4 and text
+7
+
+## a macro doesn't replace itself, nor text in strings and comments
+#define N 4
+int f(int n) { return n * 2; }
+#define f(x) (f(x) + 1)
+#define a b
+#define b a
+#define T "N"
+int main() {
+  int a = 5; /* N */
+  printf("N %d %s %d // N\n", f(N), T, a); // N
+  int N2 = N;
+  printf("%d\n", N2);
+  return 0;
+}
+===
+N 9 N 5 // N
+4
+
+## macros of several lines
+#define SWAP(type, x, y) \
+  do {                   \
+    type t = x;          \
+    x = y;               \
+    y = t;               \
+  } while (0)
+#define LONG_SUM 1 + /* a comment
+   of two lines */ 2 + \
+  3
+int main() {
+  int a = 1, b = 2;
+  if (a < b) SWAP(int, a, b); else a = 0;
+  printf("%d %d %d %d\n", a, b, LONG_SUM, __LINE__);
+  return 0;
+}
+===
+2 1 6 13
+
+## #undef and a second #define
+#define X 1
+int first() { return X; }
+#undef X
+#define X 2
+int second() { return X; }
+#undef X
+#undef NOTHING
+int main() {
+  int X = 9;
+  printf("%d %d %d\n", first(), second(), X);
+  return 0;
+}
+===
+1 2 9
+
+## #if with expressions
+#define A 5
+#define B (A * 2)
+#define EMPTY
+#define IS(x) ((x) == 5)
+#if A > 3 && B == 10
+#define R1 1
+#else
+#define R1 0
+#endif
+#if defined(A) && !defined(ZZZ) && defined B
+#define R2 1
+#endif
+#if ZZZ
+#define R3 1
+#elif A == 4
+#define R3 2
+#elif IS(A)
+#define R3 3
+#else
+#define R3 4
+#endif
+#if 0 && 1 / 0
+#define R4 1
+#elif (1 ? 2 : 1 / 0) == 2 && (-7) / 2 == -3 && ~0 == -1 && 'a' == 97 && 0x10 == 020
+#define R4 5
+#endif
+#if INT_MAX > 40000 && LONG_MAX > INT_MAX
+#define R5 6
+#endif
+#if 0
+don't look "here
+#if 1
+#endif
+#else
+#define R6 7
+#endif
+int main() {
+  printf("%d %d %d %d %d %d\n", R1, R2, R3, R4, R5, R6);
+#if A \
+  == 5
+  printf("joined %d\n", __LINE__);
+#endif
+  return 0;
+}
+===
+1 1 3 5 6 7
+joined 41
+
+## include guards and #ifndef around a value
+#ifndef LIMIT
+#define LIMIT 3
+#endif
+#ifndef LIMIT
+#define LIMIT 4
+#endif
+#ifndef M_PI
+#define M_PI 3.0
+#endif
+#ifdef LIMIT
+int limit = LIMIT;
+#elif 1
+int limit = 0;
+#endif
+int main() { printf("%d %.3f\n", limit, M_PI); return 0; }
+===
+3 3.142
+
+## a macro that makes functions
+#define ACCESSOR(type, name, start) \
+  type name##_value = start;        \
+  type get_##name() { return name##_value; } \
+  void set_##name(type v) { name##_value = v; }
+ACCESSOR(int, count, 3)
+ACCESSOR(double, rate, 1.5)
+int main() {
+  set_count(get_count() + 1);
+  printf("%d %.1f\n", get_count(), get_rate());
+  return 0;
+}
+===
+4 1.5
+
+## a call of a macro whose name comes out of another
+#define APPLY(m, x) m(x)
+#define DOUBLE(x) ((x) * 2)
+#define PICK DOUBLE
+#define NOTHING
+int main() {
+  int DOUBLE = 3;
+  printf("%d %d %d\n", APPLY(DOUBLE, 4), PICK (5), DOUBLE);
+  NOTHING printf("end\n"); NOTHING
+  return 0;
+}
+===
+8 10 3
+end
+
+## X macros
+#define COLORS X(red, 1) X(green, 2) X(blue, 4)
+int main() {
+#define X(name, value) int name = value;
+  COLORS
+#undef X
+#define X(name, value) printf(#name "=%d ", name);
+  COLORS
+#undef X
+  printf("\n");
+  return 0;
+}
+===
+red=1 green=2 blue=4 
+
+## An enum counts from 0, or from the value it is given
+enum Color { RED, GREEN = 5, BLUE, NEGATIVE = -2, NEXT };
+enum { LIMIT = 4, TWICE = LIMIT * 2 };
+int table[TWICE];
+int main() {
+    enum Color c = BLUE;
+    printf("%d %d %d %d %d %d\n", RED, GREEN, BLUE, NEGATIVE, NEXT, c);
+    printf("%d %d\n", (int)(sizeof(table) / sizeof(table[0])), TWICE);
+    switch (c) {
+        case RED: printf("red\n"); break;
+        case BLUE: printf("blue\n"); break;
+        default: printf("other\n");
+    }
+    enum Local { ONE = 1, TWO } t = TWO;
+    int red = RED + ONE;
+    printf("%d %d %d\n", t, red, (int)sizeof(enum Color));
+    return 0;
+}
+===
+0 5 6 -2 -1 6
+8 8
+blue
+2 1 4
+
+## An enum constant ends with its block and can be hidden
+enum { A = 1, B };
+int f() { enum { A = 10, B }; return A + B; }
+int main() {
+    printf("%d %d\n", f(), A + B);
+    { int A = 7; printf("%d\n", A); }
+    printf("%d\n", A);
+    return 0;
+}
+===
+21 3
+7
+1
+
+## typedef names types, structs, pointers and arrays
+typedef unsigned int uint;
+typedef struct Node { int value; struct Node *next; } Node, *NodePtr;
+typedef struct { double x, y; } Point;
+typedef int Row[4];
+typedef enum { OFF, ON } State;
+typedef char *Name;
+int sum(NodePtr p) { int s = 0; while (p) { s += p->value; p = p->next; } return s; }
+int main() {
+    uint u = 0;
+    u--;
+    printf("%u\n", u);
+    Node a = {1, NULL}, b = {2, &a};
+    NodePtr p = &b;
+    printf("%d %d\n", sum(p), p->next->value);
+    Point q = {1.5, -2.5};
+    printf("%.1f %.1f\n", q.x, q.y);
+    Row r = {1, 2, 3}, all[2] = {{4, 5}, {6, 7, 8, 9}};
+    printf("%d %d %d %d\n", r[2], r[3], all[0][1], all[1][3]);
+    printf("%d %d\n", (int)sizeof(Row), (int)sizeof(all));
+    State s = ON;
+    Name n = "text";
+    printf("%d %s\n", s, n);
+    int uint = 3;
+    printf("%d\n", uint);
+    return 0;
+}
+===
+4294967295
+3 1
+1.5 -2.5
+3 0 5 9
+16 32
+1 text
+3
+
+## short, unsigned, signed and the types of stdint.h
+#include <stdint.h>
+int main() {
+    short s = 32767; s++;
+    unsigned short us = 65535; us++;
+    unsigned u = 3000000000u;
+    unsigned long ul = 18446744073709551615ul;
+    unsigned char uc = 255; uc++;
+    signed char sc = 127; sc++;
+    long long ll = 9223372036854775807ll;
+    int8_t i8 = -128; i8--;
+    uint16_t u16 = 0; u16--;
+    int32_t i32 = 2147483647;
+    uint64_t u64 = 0; u64--;
+    printf("%d %d %u %lu %d %d %lld\n", s, us, u, ul, uc, sc, ll);
+    printf("%d %d %d %llu\n", i8, u16, i32, u64);
+    printf("%d %d %d %d %d %d\n", (int)sizeof(short), (int)sizeof(unsigned), (int)sizeof(unsigned long), (int)sizeof(int8_t), (int)sizeof(uint16_t), (int)sizeof(long long));
+    size_t n = sizeof(int);
+    printf("%zu %d\n", n, u > 0);
+    unsigned a = 1, b = 2;
+    printf("%d %u\n", a - b > 0, a - b);
+    unsigned int long x = 7;
+    long unsigned y = 8;
+    printf("%lu\n", x * y);
+    return 0;
+}
+===
+-32768 0 3000000000 18446744073709551615 0 -128 9223372036854775807
+127 65535 2147483647 18446744073709551615
+2 4 8 1 2 8
+4 1
+1 4294967295
+56
+
+## A union's members share their place
+union Number { int i; unsigned u; float f; unsigned char bytes[4]; };
+struct Value { int kind; union { int whole; double real; char *text; }; };
+union Two { struct { short low, high; } half; int whole; };
+int main() {
+    union Number n;
+    n.f = 1.0f;
+    printf("%x\n", n.u);
+    n.i = 258;
+    printf("%d %d %d\n", n.bytes[0], n.bytes[1], (int)sizeof(n));
+    struct Value v[2];
+    v[0].kind = 0; v[0].whole = 42;
+    v[1].kind = 1; v[1].real = 2.5;
+    printf("%d %.1f %d\n", v[0].whole, v[1].real, (int)sizeof(struct Value));
+    v[0].text = "words";
+    printf("%s\n", v[0].text);
+    union Two t;
+    t.whole = 65538;
+    printf("%d %d\n", t.half.low, t.half.high);
+    union Number *p = &n;
+    p->u = 0x3f800000;
+    printf("%.1f\n", p->f);
+    return 0;
+}
+===
+3f800000
+2 1 4
+42 2.5 16
+words
+2 1
+1.0
+
+## Lists for arrays and structs
+struct P { int x, y; char name[8]; };
+struct Line { struct P from, to; int weights[3]; };
+int primes[] = {2, 3, 5, 7, 11, 13};
+double reals[4] = {1, 2.5};
+int grid[2][3] = {{1, 2, 3}, {4, 5, 6}};
+int flat[2][2] = {1, 2, 3, 4};
+char words[3][6] = {"one", "two", "three"};
+char *names[] = {"ada", "bob", "cy"};
+struct P origin = {0, 0, "zero"};
+struct P points[] = {{1, 2, "a"}, {3, 4}, {.y = 6, .x = 5}};
+int sparse[10] = {[2] = 5, 6, [8] = 9};
+int main() {
+    int n = sizeof(primes) / sizeof(primes[0]), s = 0;
+    for (int i = 0; i < n; i++) s += primes[i];
+    printf("%d %d\n", n, s);
+    printf("%g %g %g\n", reals[0], reals[1], reals[3]);
+    printf("%d %d %d\n", grid[1][2], flat[1][0], grid[0][1]);
+    for (int i = 0; i < 3; i++) printf("%s-%s ", words[i], names[i]);
+    printf("\n%s %d %d\n", origin.name, points[2].x, points[2].y);
+    printf("%d %d %d %d\n", sparse[2], sparse[3], sparse[8], sparse[9]);
+    struct Line l = {{1, 2, "p"}, {3, 4, "q"}, {7, 8}};
+    printf("%s %d %d %d\n", l.to.name, l.from.y, l.weights[1], l.weights[2]);
+    struct Line m = {1, 2, "r", 3, 4, "s", 9};
+    printf("%s %d %d\n", m.to.name, m.to.x, m.weights[0]);
+    for (int k = 0; k < 2; k++) {
+        int fresh[4] = {k};
+        printf("%d %d;", fresh[0], fresh[3]);
+        fresh[3] = 99;
+    }
+    char c[] = "abc", d[] = {'x', 'y', 0};
+    printf(" %d %s\n", (int)sizeof(c), d);
+    int x = {5};
+    printf("%d\n", x);
+    return 0;
+}
+===
+6 41
+1 2.5 0
+6 3 2
+one-ada two-bob three-cy 
+zero 5 6
+5 6 9 0
+q 2 8 0
+s 3 9
+0 0;1 0; 4 xy
+5
+
+## static keeps a local variable
+int next() { static int count = 10; return ++count; }
+int other() { static int count; count += 2; return count; }
+static int helper(int x) { return x * 2; }
+static double ratio = 0.5;
+char *label() { static char text[8] = "v0"; text[1]++; return text; }
+int main() {
+    next(); next();
+    printf("%d %d\n", next(), other());
+    printf("%d %d %.1f\n", other(), helper(4), ratio);
+    label();
+    printf("%s\n", label());
+    for (int i = 0; i < 3; i++) { static int seen = 0; seen++; printf("%d ", seen); }
+    printf("\n");
+    return 0;
+}
+===
+13 2
+4 8 0.5
+v2
+1 2 3 
+
+## extern names a global that comes later
+extern int later;
+extern int table[];
+int get() { extern int later; return later + table[1]; }
+int main() { later++; printf("%d\n", get()); return 0; }
+int later = 4;
+int table[2] = {10, 20};
+===
+25
+
+## The comma operator
+int main() {
+    int a = 1, b;
+    b = (a++, a * 10);
+    printf("%d %d\n", a, b);
+    for (int i = 0, j = 10; i < j; i++, j--) printf("%d:%d ", i, j);
+    printf("\n");
+    int n = 0;
+    while (n++, n < 5) ;
+    printf("%d\n", n);
+    if (a = 5, a > 3) printf("yes %d\n", a);
+    double d = (1, 2.5);
+    char *s = (n--, "last");
+    printf("%g %s %d\n", d, s, n);
+    return a = 0, a;
+}
+===
+2 20
+0:10 1:9 2:8 3:7 4:6 
+5
+yes 5
+2.5 last 4
+
+## goto leaves loops and repeats
+int find(int m[3][3], int want) {
+    int i, j;
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < 3; j++)
+            if (m[i][j] == want) goto found;
+    return -1;
+found:
+    return i * 10 + j;
+}
+int main() {
+    int m[3][3] = {{1, 2, 3}, {4, 5, 6}, {7, 8, 9}};
+    printf("%d %d\n", find(m, 6), find(m, 60));
+    int n = 0;
+again:
+    n++;
+    int square = n * n;
+    if (square < 30) goto again;
+    printf("%d %d\n", n, square);
+    switch (n) {
+        case 6: goto out;
+        default: printf("never\n");
+    }
+out:
+    printf("out\n");
+    if (n == 6) { n = 0; goto end; }
+    printf("never\n");
+end: ;
+    return 0;
+}
+===
+12 -1
+6 36
+out
+
+## Pointers to pointers
+void set(int **p, int *to) { *p = to; }
+void grow(char **s) { (*s)++; }
+int main() {
+    int a = 1, b = 2;
+    int *p = &a, **pp = &p, ***ppp = &pp;
+    **pp = 5;
+    printf("%d\n", a);
+    set(&p, &b);
+    printf("%d %d\n", *p, ***ppp);
+    char *s = "hello";
+    grow(&s); grow(&s);
+    printf("%s\n", s);
+    char *names[4] = {"x", "yy", "zzz", NULL};
+    char **q = names;
+    while (*q) printf("%s ", *q++);
+    printf("%d\n", (int)(q - names));
+    int *rows[2] = {&a, &b};
+    int **r = rows;
+    printf("%d %d %c\n", *r[1], **r, names[2][1]);
+    return 0;
+}
+===
+5
+2 2
+llo
+x yy zzz 3
+2 5 z
+
+## Pointers to functions
+int add(int a, int b) { return a + b; }
+int mul(int a, int b) { return a * b; }
+double half(double x) { return x / 2; }
+typedef int (*Op)(int, int);
+struct Entry { char *name; Op run; };
+struct Entry ops[] = {{"add", add}, {"mul", &mul}};
+int apply(int (*f)(int, int), int a, int b) { return f(a, b); }
+Op pick(int which) { return which ? mul : add; }
+void twice(void (*f)(int), int n) { f(n); (*f)(n + 1); }
+void show(int n) { printf("<%d>", n); }
+int main() {
+    int (*f)(int, int) = add;
+    printf("%d %d %d\n", f(2, 3), (*f)(4, 5), apply(mul, 6, 7));
+    for (int i = 0; i < 2; i++) printf("%s=%d ", ops[i].name, ops[i].run(3, 4));
+    printf("%d\n", pick(1)(5, 6));
+    Op none = NULL;
+    printf("%d %d %d\n", none == NULL, f == add, !none);
+    if (f) printf("set\n");
+    double (*h)(double) = half;
+    printf("%.2f\n", h(5));
+    int (*table[2])(int, int) = {add, mul};
+    printf("%d\n", table[1](9, 9));
+    twice(show, 1);
+    printf("\n");
+    return 0;
+}
+===
+5 9 42
+add=7 mul=12 30
+1 1 1
+set
+2.50
+81
+<1><2>
+
+## A value of a type written in place
+struct P { int x, y; };
+int area(struct P p) { return p.x * p.y; }
+int total(int *v, int n) { int s = 0; for (int i = 0; i < n; i++) s += v[i]; return s; }
+int main() {
+    printf("%d\n", area((struct P){3, 4}));
+    struct P p;
+    p = (struct P){.y = 2, .x = 8};
+    printf("%d %d\n", p.x, p.y);
+    printf("%d\n", total((int[]){1, 2, 3, 4}, 4));
+    struct P *q = &(struct P){5, 6};
+    printf("%d %d\n", q->x, (struct P){7, 8}.y);
+    return 0;
+}
+===
+12
+8 2
+10
+5 8
+
+## CLike's own words can be names
+typedef unsigned char byte;
+typedef char *string;
+enum { word = 3, task };
+struct text { int join; char *str; };
+int channel(int spawn) { return spawn + 1; }
+static int import = 9;
+char *copy(char *text, int str) { return text + str; }
+int main() {
+    byte b = 255; b += 2;
+    string s = "words";
+    struct text t = {.join = 4, .str = s};
+    char *text = copy(t.str, 1), *string2 = text;
+    int uint8 = 5, uint32;
+    uint32 = uint8 * 2;
+    printf("%d %s %d %d %d %s %d\n", b, text, t.join, word, channel(uint32), string2, import);
+    { int byte = 1; byte = byte * 2 + task; printf("%d\n", byte); }
+    byte again = 200;
+    for (char *str = text; *str; str++) printf("%c.", *str);
+    printf("%d\n", again);
+    return 0;
+}
+===
+1 ords 4 3 11 ords 9
+6
+o.r.d.s.200
+
+## Text functions of string.h
+int main() {
+    char b[32], c[8];
+    strcpy(b, "abc"); strcat(b, "def");
+    printf("%s %d\n", b, (int)strlen(b));
+    strncat(b, "ghijk", 2); printf("%s\n", b);
+    memset(c, '#', sizeof(c)); strncpy(c, "xy", 4);
+    printf("%d %d %d %c\n", c[1], c[2], c[3], c[4]);
+    strncpy(c, "longer than", 3); printf("%c%c%c%d\n", c[0], c[1], c[2], c[3]);
+    printf("%d %d %d\n", strcmp("a", "b") < 0, strcmp("b", "a") > 0, strcmp("a", "a"));
+    printf("%d %d %d\n", strncmp("abcd", "abzz", 2), strncmp("abcd", "abzz", 3) < 0, strncmp("", "x", 0));
+    char *p = strchr(b, 'd'); printf("%s %d\n", p, (int)(p - b));
+    printf("%d %d\n", strchr(b, 'z') == NULL, (int)(strchr(b, 0) - b));
+    printf("%s %s\n", strrchr("a/b/c", '/'), strstr("the needle here", "need"));
+    printf("%d %s\n", strstr("abc", "x") == NULL, strstr("abc", ""));
+    printf("%d %d %s\n", (int)strspn("aabbc", "ab"), (int)strcspn("hello, you", " ,"), strpbrk("one two", " t"));
+    char *d = strdup("copy"); d[0] = 'C'; printf("%s\n", d); free(d);
+    printf("%s\n", (char *)memchr("abcdef", 'd', 6));
+    *strchr(b, 'c') = 0; printf("%s\n", b);
+    return 0;
+}
+===
+abcdef 6
+abcdefgh
+121 0 0 #
+lon0
+1 1 0
+0 1 0
+defgh 3
+1 8
+/c needle here
+1 abc
+4 5  two
+Copy
+def
+ab
+
+## strtok cuts a text into words
+int main() {
+    char line[] = "  one, two,,three ";
+    for (char *w = strtok(line, " ,"); w != NULL; w = strtok(NULL, " ,")) printf("[%s]", w);
+    printf("\n");
+    char path[] = "a:b", *rest;
+    char *first = strtok_r(path, ":", &rest);
+    printf("%s %s\n", first, rest);
+    return 0;
+}
+===
+[one][two][three]
+a b
+
+## malloc, realloc, calloc and free
+struct Node { int key; char name[8]; struct Node *next; };
+struct Node *push(struct Node *head, int key) {
+    struct Node *n = (struct Node *)malloc(sizeof(struct Node));
+    n->key = key; strcpy(n->name, "n"); n->next = head;
+    return n;
+}
+int main() {
+    int *v = malloc(4 * sizeof(int));
+    for (int i = 0; i < 4; i++) v[i] = i * i;
+    v = realloc(v, 8 * sizeof *v);
+    for (int i = 4; i < 8; i++) v[i] = i;
+    for (int i = 0; i < 8; i++) printf("%d ", v[i]);
+    free(v);
+    int *z = (int *)calloc(3, sizeof(int));
+    printf("| %d %d %d\n", z[0], z[1], z[2]); free(z);
+    struct Node *head = NULL;
+    for (int i = 0; i < 3; i++) head = push(head, i);
+    while (head) { struct Node *next = head->next; printf("%d%s ", head->key, head->name); free(head); head = next; }
+    char *s = malloc(6); strcpy(s, "hello"); s = realloc(s, 12); strcat(s, " you"); printf("%s\n", s); free(s);
+    double **rows = malloc(2 * sizeof(double *));
+    for (int i = 0; i < 2; i++) { rows[i] = malloc(3 * sizeof(double)); for (int j = 0; j < 3; j++) rows[i][j] = i + j / 2.0; }
+    printf("%.1f %.1f\n", rows[1][2], rows[0][1]);
+    for (int i = 0; i < 2; i++) free(rows[i]);
+    free(rows);
+    struct Node *all = calloc(2, sizeof(struct Node));
+    all[1].key = 7; printf("%d %d %d\n", all[0].key, all[1].key, all[1].next == NULL); free(all);
+    free(NULL);
+    void *any = malloc(2 * sizeof(short)); short *sh = any; sh[1] = 9; printf("%d\n", ((short *)any)[1]); free(any);
+    return 0;
+}
+===
+0 1 4 9 4 5 6 7 | 0 0 0
+2n 1n 0n hello you
+2.0 0.5
+0 7 1
+9
+
+## memcpy, memmove, memset and memcmp
+struct P { int x; double y; };
+int main() {
+    int a[5] = {1, 2, 3, 4, 5}, b[5];
+    memcpy(b, a, sizeof(a)); memmove(a + 1, a, 3 * sizeof(int));
+    for (int i = 0; i < 5; i++) printf("%d%d ", a[i], b[i]);
+    printf("%d %d\n", memcmp(a, b, sizeof(int)), memcmp(a, b, sizeof(a)) != 0);
+    memset(a, 0, sizeof(a)); printf("%d %d\n", a[0], a[4]);
+    memset(b, -1, sizeof b); printf("%d\n", b[2]);
+    struct P p = {1, 2.5}, q; memcpy(&q, &p, sizeof(p)); printf("%d %.1f\n", q.x, q.y);
+    memset(&q, 0, sizeof(q)); printf("%d %.1f\n", q.x, q.y);
+    char s[8] = "abcdef"; memmove(s + 2, s, 4); printf("%s %d\n", s, memcmp("ab", "ac", 2) < 0);
+    unsigned u; float f = 1.0f; memcpy(&u, &f, 4); printf("%x\n", u);
+    void *raw = malloc(sizeof(a)); memcpy(raw, b, sizeof(b)); int *back = raw; printf("%d\n", back[4]); free(raw);
+    int grid[2][2] = {{1, 2}, {3, 4}}, twin[2][2]; memcpy(twin, grid, sizeof(grid)); printf("%d\n", twin[1][0]);
+    return 0;
+}
+===
+11 12 23 34 55 0 1
+0 0
+-1
+1 2.5
+0 0.0
+ababcd 1
+3f800000
+-1
+3
+
+## sprintf, snprintf and sscanf
+int main() {
+    char b[40]; int n = sprintf(b, "%d-%s-%.2f", 5, "x", 1.5); printf("%s %d\n", b, n);
+    n = snprintf(b, 5, "%s", "overflow"); printf("%s %d\n", b, n);
+    printf("%d\n", snprintf(NULL, 0, "%05d", 42));
+    int a, c; double d; char w[10], ch;
+    printf("%d ", sscanf("12 0x1f 2.5e1 word z", "%d %i %lf %9s %c", &a, &c, &d, w, &ch));
+    printf("%d %d %g %s %c\n", a, c, d, w, ch);
+    printf("%d ", sscanf("3:4", "%d:%d", &a, &c)); printf("%d %d\n", a, c);
+    printf("%d %d\n", sscanf("x", "%d", &a), sscanf("", "%d", &a));
+    char k[8], v[8]; int used;
+    printf("%d ", sscanf("key=value;", "%[a-z]=%[^;]%n", k, v, &used)); printf("%s %s %d\n", k, v, used);
+    unsigned u; long l; float f; short h;
+    sscanf("ff -5 1.25 77", "%x %ld %f %hd", &u, &l, &f, &h); printf("%u %ld %g %d\n", u, l, f, h);
+    printf("%d %d\n", sscanf("1234567", "%3d%*2d%d", &a, &c), a * 100 + c);
+    return 0;
+}
+===
+5-x-1.50 8
+over 8
+5
+5 12 31 25 word z
+2 3 4
+0 -1
+2 key value 9
+255 -5 1.25 77
+2 12367
+
+## Numbers, characters and mathematics
+int main() {
+    char *end;
+    printf("%g %ld %d\n", atof("3.25x"), atol("-77"), atoi("12abc"));
+    printf("%ld ", strtol("0x1fz", &end, 0)); printf("%s ", end);
+    printf("%ld %lu ", strtol("-101", NULL, 2), strtoul("777", &end, 8)); printf("[%s]\n", end);
+    printf("%g ", strtod("1.5e2abc", &end)); printf("%s\n", end);
+    printf("%d%d%d%d%d%d\n", isdigit('5') != 0, isalpha('5') != 0, isspace('\t') != 0, isupper('a') != 0, ispunct('!') != 0, isalnum('_') != 0);
+    printf("%c%c\n", toupper('q'), tolower('Q'));
+    printf("%g %g %g %g\n", fabs(-2.5), pow(2, 10), fmod(7.5, 2), hypot(3, 4));
+    printf("%.4f %.4f %.4f %.4f\n", log(10), asin(1), atan2(1, 2), cbrt(27));
+    printf("%ld %d\n", labs(-5L), abs(-6));
+    srand(7); int r = rand(); srand(7); printf("%d %d\n", r == rand(), r >= 0 && r <= RAND_MAX);
+    printf("%d %d\n", isnan(atof("nan")) != 0, isinf(strtod("inf", NULL)) != 0);
+    return 0;
+}
+===
+3.25 -77 12
+31 z -5 511 []
+150 abc
+101010
+Qq
+2.5 1024 1.5 5
+2.3026 1.5708 0.4636 3.0000
+5 6
+1 1
+1 1
+
+## qsort and bsearch
+struct P { char name[8]; int age; };
+int up(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+int byAge(const void *a, const void *b) { const struct P *p = a, *q = b; return p->age - q->age; }
+int byLetter(const void *a, const void *b) { return *(const char *)a - *(const char *)b; }
+int byDouble(const void *a, const void *b) { double x = *(double *)a, y = *(double *)b; return x < y ? -1 : x > y; }
+int byText(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+int main() {
+    int v[] = {5, 3, 9, 1, 7, 3};
+    qsort(v, 6, sizeof(int), up);
+    for (int i = 0; i < 6; i++) printf("%d ", v[i]);
+    int key = 7, *at = bsearch(&key, v, 6, sizeof(v[0]), up); printf("%d ", (int)(at - v));
+    key = 4; printf("%d\n", bsearch(&key, v, 6, sizeof(int), up) == NULL);
+    struct P all[] = {{"cy", 40}, {"al", 20}, {"bo", 30}};
+    qsort(all, 3, sizeof(struct P), byAge);
+    for (int i = 0; i < 3; i++) printf("%s%d ", all[i].name, all[i].age);
+    char *names[] = {"pear", "apple", "fig"};
+    qsort(names, 3, sizeof(char *), byText);
+    printf("%s %s %s\n", names[0], names[1], names[2]);
+    char letters[] = "sorted";
+    qsort(letters, 6, 1, byLetter); printf("%s\n", letters);
+    int grid[3][2] = {{3, 1}, {1, 2}, {2, 3}};
+    qsort(grid, 3, sizeof(grid[0]), up); printf("%d%d %d%d\n", grid[0][0], grid[0][1], grid[2][0], grid[2][1]);
+    double *d = malloc(3 * sizeof(double)); d[0] = 2.5; d[1] = -1; d[2] = 0.5;
+    qsort(d, 3, sizeof *d, byDouble); printf("%g %g %g\n", d[0], d[1], d[2]); free(d);
+    return 0;
+}
+===
+1 3 3 5 7 9 4 1
+al20 bo30 cy40 apple fig pear
+deorst
+12 31
+-1 0.5 2.5
+
+## Files with FILE
+int main() {
+    char *path = "/tmp/clike_c_file_test.txt", line[64];
+    FILE *f = fopen(path, "w");
+    if (!f) return 1;
+    fprintf(f, "first %d\n", 1); fputs("second\n", f); fputc('!', f); fputc('\n', f);
+    printf("%d\n", fclose(f));
+    f = fopen(path, "r");
+    while (fgets(line, sizeof(line), f)) printf("<%s>", line);
+    printf("%d\n", feof(f) != 0);
+    rewind(f); int c, n = 0; while ((c = fgetc(f)) != EOF) if (c == '\n') n++;
+    printf("%d %ld\n", n, ftell(f));
+    fseek(f, 6, SEEK_SET); int k; char w[10]; printf("%d ", fscanf(f, "%d %9s", &k, w)); printf("%d %s\n", k, w);
+    fseek(f, -2, SEEK_END); c = getc(f); ungetc(c, f); printf("%c%c\n", c, getc(f)); fclose(f);
+    int out[3] = {1, 256, -1}, in[3] = {0};
+    f = fopen(path, "wb"); printf("%d ", (int)fwrite(out, sizeof(int), 3, f)); fclose(f);
+    f = fopen(path, "rb"); printf("%d ", (int)fread(in, sizeof(int), 3, f)); printf("%d %d %d\n", in[0], in[1], in[2]); fclose(f);
+    printf("%d\n", remove(path));
+    FILE *none = fopen("/no/such/file", "r"); printf("%d %d\n", none == NULL, errno == 2);
+    puts("done"); putchar('x'); putchar('\n');
+    return 0;
+}
+===
+0
+<first 1
+><second
+><!
+>1
+3 17
+2 1 second
+!!
+3 3 1 256 -1
+0
+1 1
+done
+x
+
+## time and clock
+int main() {
+    time_t t = time(NULL), u; time(&u); clock_t c = clock();
+    printf("%d %d %d\n", t > 1700000000, u - t < 5, c >= 0 && difftime(u, t) < 5);
+    return 0;
+}
+===
+1 1 1
+
+## main's parameters
+int main(int argc, char *argv[]) { printf("%d %d\n", argc, argv[argc] == NULL); return argc > 0 && argv[0][0] ? 3 : 4; }
+=== exit 3
+1 1
+
+## A hash table with lists
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define SIZE 16
+typedef struct entry { char *key; int value; struct entry *next; } entry_t;
+typedef struct { entry_t *slots[SIZE]; size_t count; } table_t;
+static unsigned long hash(const char *s) { unsigned long h = 5381; int c; while ((c = *s++)) h = ((h << 5) + h) + c; return h; }
+static table_t *table_new(void) { table_t *t = calloc(1, sizeof(*t)); return t; }
+static void table_set(table_t *t, const char *key, int value) {
+    entry_t **at = &t->slots[hash(key) % SIZE];
+    while (*at && strcmp((*at)->key, key) != 0) at = &(*at)->next;
+    if (!*at) { *at = malloc(sizeof(entry_t)); (*at)->key = strdup(key); (*at)->next = NULL; t->count++; }
+    (*at)->value = value;
+}
+static int table_get(const table_t *t, const char *key, int *out) {
+    for (const entry_t *e = t->slots[hash(key) % SIZE]; e; e = e->next)
+        if (!strcmp(e->key, key)) { *out = e->value; return 1; }
+    return 0;
+}
+static void table_free(table_t *t) {
+    for (int i = 0; i < SIZE; i++) {
+        entry_t *e = t->slots[i];
+        while (e) { entry_t *next = e->next; free(e->key); free(e); e = next; }
+    }
+    free(t);
+}
+int main(void) {
+    table_t *t = table_new();
+    char key[16];
+    for (int i = 0; i < 100; i++) { sprintf(key, "k%d", i); table_set(t, key, i * i); }
+    table_set(t, "k7", -7);
+    int v = 0;
+    printf("%zu %d", t->count, table_get(t, "k7", &v)); printf(" %d", v);
+    table_get(t, "k99", &v); printf(" %d %d\n", v, table_get(t, "none", &v));
+    table_free(t);
+    return 0;
+}
+===
+100 1 -7 9801 0
+
+## A calculator with a union of tokens
+#include <ctype.h>
+typedef enum { NUM, OP, END } Kind;
+typedef struct { Kind kind; union { double number; char op; } u; } Token;
+static const char *input;
+static Token tok;
+static void next(void) {
+    while (isspace(*input)) input++;
+    if (!*input) { tok.kind = END; return; }
+    if (isdigit(*input)) { char *end; tok.kind = NUM; tok.u.number = strtod(input, &end); input = end; return; }
+    tok.kind = OP; tok.u.op = *input++;
+}
+static double expr(void);
+static double atom(void) {
+    double v;
+    if (tok.kind == OP && tok.u.op == '(') { next(); v = expr(); next(); return v; }
+    if (tok.kind == OP && tok.u.op == '-') { next(); return -atom(); }
+    v = tok.u.number; next(); return v;
+}
+static double term(void) {
+    double v = atom();
+    while (tok.kind == OP && (tok.u.op == '*' || tok.u.op == '/')) { char op = tok.u.op; next(); double r = atom(); v = op == '*' ? v * r : v / r; }
+    return v;
+}
+static double expr(void) {
+    double v = term();
+    while (tok.kind == OP && (tok.u.op == '+' || tok.u.op == '-')) { char op = tok.u.op; next(); double r = term(); v = op == '+' ? v + r : v - r; }
+    return v;
+}
+int main(void) {
+    const char *tests[] = {"1 + 2 * 3", "(1 + 2) * 3 - -4", "10 / 4", "2 * (3 + (4 - 1)) / 3"};
+    for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) { input = tests[i]; next(); printf("%s = %g\n", tests[i], expr()); }
+    return 0;
+}
+===
+1 + 2 * 3 = 7
+(1 + 2) * 3 - -4 = 13
+10 / 4 = 2.5
+2 * (3 + (4 - 1)) / 3 = 4
+
+## Two-dimensional arrays, matrices and function parameters
+#define ROWS 3
+#define COLS 4
+typedef double Matrix[ROWS][COLS];
+void fill(Matrix m) { for (int i = 0; i < ROWS; i++) for (int j = 0; j < COLS; j++) m[i][j] = i * 10 + j; }
+double total(double m[][COLS], int rows) { double s = 0; for (int i = 0; i < rows; i++) for (int j = 0; j < COLS; j++) s += m[i][j]; return s; }
+int row(const int *r, int n) { int s = 0; while (n--) s += *r++; return s; }
+int main() {
+    Matrix m; fill(m); printf("%g %g\n", total(m, ROWS), m[2][3]);
+    int g[2][3] = {{1, 2, 3}, {4, 5, 6}};
+    int (*p)[3] = g; printf("%d %d %d\n", row(g[1], 3), p[1][2], (*p)[1]); printf("%d\n", (*(p + 1))[0]);
+    int *flat = &g[0][0]; printf("%d %d\n", flat[4], *(*(g + 1) + 2));
+    char board[3][4] = {"x.o", ".x.", "o.x"};
+    for (int i = 0; i < 3; i++) puts(board[i]);
+    board[1][1] = 'O'; printf("%s\n", board[1]);
+    return 0;
+}
+===
+138 23
+15 6 2
+4
+5 6
+x.o
+.x.
+o.x
+.O.
+
+## A state machine of functions
+typedef struct Machine Machine;
+typedef void (*State)(Machine *, char);
+struct Machine { State state; int words, chars; };
+static void outside(Machine *m, char c);
+static void inside(Machine *m, char c) { if (c == ' ') m->state = outside; else m->chars++; }
+static void outside(Machine *m, char c) { if (c != ' ') { m->words++; m->chars++; m->state = inside; } }
+int main() {
+    Machine m = {outside, 0, 0};
+    for (const char *p = " the quick  fox "; *p; p++) m.state(&m, *p);
+    printf("%d %d %d\n", m.words, m.chars, m.state == outside);
+    return 0;
+}
+===
+3 11 1
+
+## Bits, shifts and unsigned arithmetic
+#define BIT(n) (1u << (n))
+#define SWAP(a, b) do { int t = a; a = b; b = t; } while (0)
+static uint32_t rotl(uint32_t x, int k) { return (x << k) | (x >> (32 - k)); }
+static uint32_t crc(const unsigned char *p, size_t n) {
+    uint32_t c = ~0u;
+    while (n--) { c ^= *p++; for (int k = 0; k < 8; k++) c = c & 1 ? (c >> 1) ^ 0xEDB88320u : c >> 1; }
+    return ~c;
+}
+int main() {
+    printf("%u %x %x\n", BIT(31), rotl(0x80000001u, 4), crc((const unsigned char *)"123456789", 9));
+    int a = 1, b = 2; SWAP(a, b); printf("%d %d\n", a, b);
+    unsigned short us = 0xFFFF; us <<= 4; printf("%x\n", us);
+    unsigned x = 5; x -= 10; printf("%u %d\n", x, (int)x);
+    uint64_t f = 14695981039346656037ull; for (const char *s = "hash"; *s; s++) { f ^= (uint8_t)*s; f *= 1099511628211ull; }
+    printf("%llu %llx\n", (unsigned long long)f, (unsigned long long)f);
+    printf("%d %u %d\n", -7 / 2, -7 / 2u, -7 % 3);
+    signed char c = (signed char)200; printf("%d %d\n", c, (unsigned char)c);
+    printf("%ld %d\n", (long)INT_MAX + 1, INT_MIN);
+    return 0;
+}
+===
+2147483648 18 cbf43926
+2 1
+fff0
+4294967291 -5
+3331993900282443793 2e3d9ecc741a7811
+-3 2147483644 -1
+-56 200
+2147483648 -2147483648
+
+## Conditions with pointers and the conditional operator
+struct T { int v; struct T *l, *r; };
+static struct T *add(struct T *t, int v) {
+    if (!t) { t = malloc(sizeof *t); *t = (struct T){v, NULL, NULL}; return t; }
+    *(v < t->v ? &t->l : &t->r) = add(v < t->v ? t->l : t->r, v);
+    return t;
+}
+static int depth(struct T *t) { int l, r; return t ? (l = depth(t->l), r = depth(t->r), 1 + (l > r ? l : r)) : 0; }
+static void walk(struct T *t, void (*visit)(int)) { if (t) { walk(t->l, visit); visit(t->v); walk(t->r, visit); } }
+static void show(int v) { printf("%d ", v); }
+int main() {
+    struct T *root = NULL; int v[] = {5, 2, 8, 1, 9, 3, 7};
+    for (unsigned i = 0; i < sizeof(v) / sizeof(v[0]); i++) root = add(root, v[i]);
+    walk(root, show); printf("| %d\n", depth(root));
+    const char *s = root && root->l ? "yes" : "no"; printf("%s %s\n", s, !root->l->l->l ? "leaf" : "node");
+    char *q = NULL; if (q == NULL || *q) printf("ok\n");
+    return 0;
+}
+===
+1 2 3 5 7 8 9 | 3
+yes leaf
+ok
+
+## Structs by value with arrays in them
+typedef struct { int n; int data[4]; char tag[4]; } Box;
+static Box make(int n) { Box b = {.n = n, .tag = "ab"}; for (int i = 0; i < 4; i++) b.data[i] = n + i; return b; }
+static Box doubled(Box b) { for (int i = 0; i < 4; i++) b.data[i] *= 2; return b; }
+int main() {
+    Box a = make(3), b = doubled(a), all[2] = {a, b};
+    printf("%d %d %d %s\n", a.data[3], b.data[3], all[1].data[0], all[0].tag);
+    Box *p = all; p[0].data[1] = 99; printf("%d %d %d\n", a.data[1], all[0].data[1], (p + 1)->data[2]);
+    a = all[0]; all[0].data[1] = 0; printf("%d %d\n", a.data[1], (int)sizeof(Box));
+    printf("%d\n", make(7).data[2]);
+    return 0;
+}
+===
+6 12 6 ab
+4 99 10
+99 24
+9
+
+## Reading words and counting letters
+int main() {
+    const char *text = "The cat and the hat and the bat"; char word[16], words[16][16]; int counts[16] = {0}, n = 0, used;
+    while (sscanf(text, "%15s%n", word, &used) == 1) {
+        text += used; for (char *c = word; *c; c++) *c = tolower(*c);
+        int i; for (i = 0; i < n; i++) if (strcmp(words[i], word) == 0) break;
+        if (i == n) strcpy(words[n++], word);
+        counts[i]++;
+    }
+    for (int i = 0; i < n; i++) printf("%s:%d%c", words[i], counts[i], i + 1 < n ? ' ' : '\n');
+    int letters[26] = {0}; for (const char *c = "hello world"; *c; c++) if (isalpha(*c)) letters[*c - 'a']++;
+    for (int i = 0; i < 26; i++) if (letters[i] > 1) printf("%c%d", 'a' + i, letters[i]);
+    printf("\n"); return 0;
+}
+===
+the:3 cat:1 and:2 hat:1 bat:1
+l3o2
+
+## Side effects happen once
+int calls = 0;
+int *at(int *p) { calls++; return p; }
+struct S { int n; unsigned char c; short h; int a[3]; };
+int main() {
+    int a[6] = {1, 2, 3, 4, 5, 6}, i = 0, *p = a;
+    *p++ += 10; *p++ *= 2; a[i++] += 1; a[i++]--; ++*p; (*p)++;
+    printf("%d %d %d %d %d\n", a[0], a[1], a[2], i, (int)(p - a));
+    *at(a) += 5; at(a)[2] -= 1; printf("%d %d %d\n", a[0], a[2], calls);
+    struct S s = {1, 255, 32767, {7, 8, 9}}, *q = &s;
+    q->n++; q->c++; ++q->h; q->a[q->n]--; q->n <<= 3; q->n |= 1; q->n ^= 3; q->n %= 7;
+    printf("%d %d %d %d\n", s.n, s.c, s.h, s.a[2]);
+    int x, y, z; x = y = z = 4; x += y -= z *= 2; printf("%d %d %d\n", x, y, z);
+    int b[3] = {0}, k = 0; b[k++] = k; b[k++] = 5; printf("%d %d\n", b[1], k);
+    i = 3; int j = i++ * 2 + --i; (void)j; printf("%d\n", i);
+    char buf[8], *w = buf; for (const char *r = "copy"; (*w++ = *r++); ) ; printf("%s %d\n", buf, (int)(w - buf));
+    return 0;
+}
+===
+12 3 5 2 2
+17 4 2
+4 0 -32768 8
+0 -4 8
+5 2
+3
+copy 5
+
+## Global tables, pointers and functions
+struct Cmd { const char *name; int (*run)(int); int args[2]; };
+int dbl(int x) { return 2 * x; }
+int neg(int x) { return -x; }
+int g = 5; int *gp = &g; int row[3] = {1, 2, 3}; int *rp = row; int *mid = &row[1];
+char title[] = "title"; const char *const names[2] = {"n0", "n1"};
+struct Cmd cmds[] = {{"dbl", dbl, {1, 2}}, {"neg", neg, {3}}, {NULL, NULL}};
+struct Cmd *current = &cmds[1];
+double scale = 1.5 * 2; unsigned mask = ~0u; long big = 1L << 40; int (*fp)(int) = dbl;
+static const int days[2][3] = {{31, 28, 31}, {31, 29, 31}};
+int main() {
+    *gp = 6; printf("%d %d %d %s %s\n", g, rp[2], *mid, title, names[1]);
+    for (struct Cmd *c = cmds; c->name; c++) printf("%s %d %d;", c->name, c->run(4), c->args[1]);
+    printf(" %s %d\n", current->name, fp(8));
+    printf("%.1f %u %ld %d\n", scale, mask, big, days[1][1]);
+    title[0] = 'T'; printf("%s %d\n", title, (int)sizeof(title));
+    return 0;
+}
+===
+6 3 2 title n1
+dbl 8 2;neg -4 0; neg 16
+3.0 4294967295 1099511627776 29
+Title 6
+
+## Jumps in loops, switches and blocks
+int main() {
+    int i, total = 0;
+    for (i = 0; i < 10; i++) { if (i % 2) continue; if (i == 8) goto done; total += i; }
+done:
+    printf("%d %d\n", i, total);
+    int tries = 0;
+retry: {
+        int inner = tries * 10; tries++;
+        if (inner < 20) goto retry;
+        printf("%d %d\n", tries, inner);
+    }
+    for (int a = 0; a < 3; a++) {
+        for (int b = 0; b < 3; b++) { if (b == 2) goto next; printf("%d%d ", a, b); }
+next:   ;
+    }
+    printf("\n");
+    for (int k = 0; k < 6; k++) switch (k) {
+        case 0: printf("zero "); break;
+        case 1: case 2: printf("low "); if (k == 1) break;
+        case 3: { int t = k * 2; printf("t%d ", t); } break;
+        default: if (k == 5) goto end; printf("d ");
+    }
+end:
+    printf("end\n");
+    return 0;
+}
+===
+8 12
+3 20
+00 01 10 11 20 21 
+zero low low t4 t6 d end
+
+## Numbers are promoted as C says
+int main() {
+    char c = 'a'; c += 1; short s = 30000; int r = s + s; unsigned char u = 200; int m = u + 100;
+    printf("%c %d %d %d\n", c, r, m, (unsigned char)(u + 100));
+    unsigned a = 3, b = 5; printf("%d %d %u\n", a - b < 0, (int)(a - b), (a - b) / 2);
+    int n = -1; printf("%d %d %d\n", n < 1u, n > 0u, (long)n < 1u);
+    long l = 1 << 30; l *= 4; printf("%ld %d\n", l, (int)l);
+    printf("%d %d %d %d\n", 7 / 2, -7 / 2, 7 % -3, -8 >> 1);
+    float f = 0.1f; double d = 0.1; printf("%d %.8f %g\n", f == d, f, f * 3);
+    int t = (int)3.99, neg = (int)-3.99; printf("%d %d %.2f %d\n", t, neg, 7 / 2.0, (int)(char)300);
+    bool flag = 5; _Bool other = 0.5; printf("%d %d %d\n", flag, other, flag + flag);
+    printf("%d %d %d\n", !5, !!5, ~5); printf("%d\n", sizeof(int) - 5 > 0);
+    printf("%d %c %d\n", 'A' + 1, 'A' + 1, "abc"[1]); printf("%ld\n", 2147483647L + 1);
+    unsigned char bits = 0xF0; printf("%d %d %d\n", bits >> 4, (unsigned char)~bits, bits << 1);
+    uint32_t w = 0x12345678; for (int i = 3; i >= 0; i--) printf("%02x ", (w >> (8 * i)) & 0xff); printf("\n");
+    return 0;
+}
+===
+b 60000 300 44
+0 -2 2147483647
+0 1 1
+4294967296 0
+3 -3 1 -4
+0 0.10000000 0.3
+3 -3 3.50 44
+1 1 2
+0 1 -6
+1
+66 B 98
+2147483648
+15 15 480
+12 34 56 78 
+
+## Formats of printf
+int main() {
+    printf("[%5d|%-5d|%05d|%+d|% d]\n", 42, 42, 42, 42, 42);
+    printf("[%8.3f|%-8.2f|%.0f|%e|%G]\n", 3.14159, 2.5, 2.5, 12345.678, 0.00001);
+    printf("[%s|%10s|%-10s|%.2s]\n", "abc", "abc", "abc", "abc");
+    printf("[%x|%X|%#x|%o|%#o|%c|%%]\n", 255, 255, 255, 8, 8, 'z');
+    printf("[%*d|%-*d|%.*s|%.*f]\n", 6, 7, 6, 7, 2, "xyz", 1, 2.25);
+    printf("[%ld|%lu|%lld|%llu|%hd|%hhu|%zu]\n", -1L, 1UL, -2LL, 2ULL, (short)-3, (unsigned char)250, sizeof(int));
+    printf("%s" "%s\n", "a\tb", "\x41\101\\\"");
+    return 0;
+}
+===
+[   42|42   |00042|+42| 42]
+[   3.142|2.50    |2|1.234568e+04|1E-05]
+[abc|       abc|abc       |ab]
+[ff|FF|0xff|10|010|z|%]
+[     7|7     |xy|2.2]
+[-1|1|-2|2|-3|250|4]
+a	bAA\"
+
+## void pointers carry any data
+void swap(void *a, void *b, size_t n) { char tmp[64]; (void)tmp; void *t = malloc(n); memcpy(t, a, n); memcpy(a, b, n); memcpy(b, t, n); free(t); }
+struct Any { int kind; void *data; };
+void show(const struct Any *v) { if (v->kind == 0) printf("%d ", *(int *)v->data); else if (v->kind == 1) printf("%s ", (char *)v->data); else printf("%.1f ", *(double *)v->data); }
+void each(void *context, void (*f)(void *, int)) { for (int i = 1; i <= 3; i++) f(context, i); }
+void sum(void *context, int v) { *(int *)context += v; }
+int main() {
+    int x = 1, y = 2; swap(&x, &y, sizeof(int)); double a = 1.5, b = 2.5; swap(&a, &b, sizeof a);
+    printf("%d %d %.1f %.1f\n", x, y, a, b);
+    struct Any all[3] = {{0, &x}, {1, "text"}, {2, &b}}; for (int i = 0; i < 3; i++) show(&all[i]); printf("\n");
+    int total = 0; each(&total, sum); printf("%d\n", total);
+    void *list[2] = {&x, &y}; printf("%d\n", *(int *)list[1]);
+    return 0;
+}
+===
+2 1 2.5 1.5
+2 text 1.5 
+6
+1
+
+## A growing array and a stack of structs
+typedef struct { int *items; size_t count, room; } Vec;
+void push(Vec *v, int x) { if (v->count == v->room) { v->room = v->room ? v->room * 2 : 2; v->items = realloc(v->items, v->room * sizeof(*v->items)); } v->items[v->count++] = x; }
+int pop(Vec *v) { return v->items[--v->count]; }
+typedef struct Frame { struct { int a, b; } pair; char tag[3]; struct Frame *below; } Frame;
+int main() {
+    Vec v = {0}; for (int i = 0; i < 20; i++) push(&v, i * 3); int last = pop(&v);
+    printf("%zu %zu %d %d\n", v.count, v.room, last, v.items[10]); free(v.items); v = (Vec){NULL, 0, 0}; printf("%d\n", v.items == NULL);
+    Frame *top = NULL; for (int i = 0; i < 3; i++) { Frame *f = calloc(1, sizeof(Frame)); f->pair.a = i; f->pair.b = -i; sprintf(f->tag, "t%d", i); f->below = top; top = f; }
+    Frame **link = &top; while (*link) { if ((*link)->pair.a == 1) { Frame *gone = *link; *link = gone->below; free(gone); } else link = &(*link)->below; }
+    for (Frame *f = top; f; f = f->below) printf("%s %d %d;", f->tag, f->pair.a, f->pair.b); printf("\n");
+    return 0;
+}
+===
+19 32 57 30
+1
+t2 2 -2;t0 0 0;
+
+## Text by hand
+size_t length(const char *s) { const char *p = s; while (*p) p++; return p - s; }
+char *reverse(char *s) { for (int i = 0, j = length(s) - 1; i < j; i++, j--) { char t = s[i]; s[i] = s[j]; s[j] = t; } return s; }
+void itoa10(int n, char s[]) { int i = 0, neg = n < 0; if (neg) n = -n; do s[i++] = n % 10 + '0'; while ((n /= 10) > 0); if (neg) s[i++] = '-'; s[i] = '\0'; reverse(s); }
+int main() {
+    char s[] = "stressed", n[12]; printf("%s ", reverse(s)); itoa10(-1204, n); printf("%s %zu\n", n, length(n));
+    char lines[2][20]; snprintf(lines[0], sizeof lines[0], "%s=%d", "k", 1); strcpy(lines[1], lines[0] + 2); printf("%s %s\n", lines[0], lines[1]);
+    const char *vowels = "aeiou"; int c = 0; for (char *p = s; *p; ++p) if (strchr(vowels, *p)) c++; printf("%d\n", c);
+    char *dot = strrchr("file.tar.gz", '.'); printf("%s %d\n", dot + 1, strcmp(dot, ".gz") == 0);
+    char up[10]; int i; for (i = 0; s[i] && i < 9; i++) up[i] = toupper((unsigned char)s[i]); up[i] = 0; puts(up);
+    return 0;
+}
+===
+desserts -1204 5
+k=1 1
+2
+gz 1
+DESSERTS
+
+## Enums in structs, arrays and parameters
+typedef enum Suit { CLUBS, HEARTS = 10, SPADES } Suit;
+enum Flag { A = 1 << 0, B = 1 << 1, C = 1 << 2, ALL = A | B | C };
+static const char *name(enum Suit s) { switch (s) { case CLUBS: return "clubs"; case HEARTS: return "hearts"; default: return "spades"; } }
+struct Card { Suit suit; int rank; } deck[] = {{SPADES, 1}, {CLUBS, 13}};
+int count[ALL + 1];
+int main() {
+    for (int i = 0; i < 2; i++) printf("%s %d ", name(deck[i].suit), deck[i].rank);
+    enum Flag f = A | C; f |= B; f &= ~A; printf("%d %d %d\n", f, f == (B | C), (int)(sizeof count / sizeof *count));
+    Suit s = CLUBS; s++; printf("%d %d\n", s, s < HEARTS);
+    return 0;
+}
+===
+spades 1 clubs 13 6 1 8
+1 1
+
+## Memory in a void pointer takes the type of what goes into it
+struct R { int a; char t[4]; double d; };
+int main() {
+    struct R r = {1, "ab", 2.5}, *s; void *v = malloc(sizeof(r)); memcpy(v, &r, sizeof(r)); s = v; printf("%d %s %.1f\n", s->a, s->t, s->d);
+    v = realloc(v, 2 * sizeof(r)); s = v; s[1] = s[0]; s[1].a = 9; printf("%d %d %s\n", s[0].a, s[1].a, s[1].t); free(v);
+    double d[3] = {1.5, 2.5, 3.5}; void *w = malloc(sizeof d); memcpy(w, d, sizeof d); printf("%.1f\n", ((double *)w)[2]); free(w);
+    char *t = "words"; void *c = malloc(6); memcpy(c, t, 6); printf("%s\n", (char *)c); free(c);
+    int *p = &r.a; void *q = malloc(sizeof(int *)); memcpy(q, &p, sizeof(p)); printf("%d\n", **(int **)q); free(q);
+    unsigned char bytes[4] = {1, 2, 3, 4}; void *b = malloc(4); memcpy(b, bytes, 4); printf("%d\n", ((unsigned char *)b)[3]); free(b);
+    void *z = calloc(4, sizeof(long)); long *l = z; printf("%ld\n", l[3]); free(z);
+    return 0;
+}
+===
+1 ab 2.5
+1 9 ab
+3.5
+words
+1
+4
+0
+
+## true and false
+#include <stdbool.h>
+#include <stdio.h>
+#define YES true
+static bool even(int n) { return n % 2 == 0 ? true : false; }
+int main(void) {
+  bool a = true, b = false, both[2] = {true, false};
+  while (true) { if (!b) break; }
+  if (even(4) == true && a != false) printf("%d %d %d %d\n", true, false, YES, !true);
+  printf("%d %d %d %zu\n", a + a, both[0], both[1], sizeof(true));
+  switch (a) { case true: puts("yes"); break; case false: puts("no"); }
+#if true && !false
+  puts("in #if");
+#endif
+  return b;
+}
+===
+1 0 1 0
+2 1 0 4
+yes
+in #if
+
+## true and false of the program's own
+#include <stdio.h>
+#undef true
+#undef false
+typedef enum { false, true } boolean;
+boolean odd(int n) { return n % 2 ? true : false; }
+int main(void) { boolean b = odd(3); printf("%d %d %d\n", b, odd(2), true); return 0; }
+===
+1 0 1
+
+## true and false of the program's own, as macros
+#include <stdio.h>
+#ifndef true
+#define true 1
+#define false 0
+#endif
+#define bool int
+int main(void) { bool b = true; b = !b; printf("%d %d\n", b, b == false); return 0; }
+===
+0 1
+
+## errno can be set
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+int whole(const char *s, long *n) { char *end; errno = 0; *n = strtol(s, &end, 10); return errno == 0 && *end == 0; }
+int main(void) {
+  long n; int back = 0;
+  printf("%d", whole("12", &n)); printf(" %ld", n); printf(" %d", whole("99999999999999999999", &n));
+  printf(" %d %d\n", errno == ERANGE, n == LONG_MAX);
+  printf("%d\n", whole("7", &n)); back = errno = 5; if ((errno = back + 1) == 6) printf("%d %d\n", errno, back);
+  errno = 0; if (errno) puts("wrong"); FILE *f = fopen("/no/such/file", "r"); int kept = errno; errno = kept; printf("%d %d\n", f == NULL, errno == ENOENT);
+  return 0;
+}
+===
+1 12 0 1 1
+1
+6 5
+1 1
+

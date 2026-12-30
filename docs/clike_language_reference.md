@@ -15,16 +15,14 @@ The language is strongly typed and supports a range of features common to C and 
 
 #### **Keywords**
 
-The following are reserved keywords and cannot be used as identifiers:
+The following are C's and cannot be used as identifiers:
 
-* `int`, `long`, `void`, `float`, `double`
-* the combinations `long double`, `long long`
-* `str`, `string`, `text`, `mstream`, `char`, `byte`, `word`, `uint8`, `uint16`, `uint32`, `uint64`
-* `task`, `channel`
-* `if`, `else`, `while`, `for`, `do`, `switch`, `case`, `default`
-* `struct`, `enum`, `const`, `sizeof`
+* `int`, `long`, `short`, `signed`, `unsigned`, `char`, `float`, `double`, `void`
+* `if`, `else`, `while`, `for`, `do`, `switch`, `case`, `default`, `goto`
+* `struct`, `union`, `enum`, `typedef`, `const`, `static`, `extern`, `volatile`, `register`, `inline`, `sizeof`
 * `break`, `continue`, `return`
-* `import`, `spawn`, `join`
+
+CLike's own words can also name a variable, a function or a type of the program, which then hides the word: `str`, `string`, `text`, `mstream`, `byte`, `word`, `uint8`, `uint16`, `uint32`, `uint64`, `task`, `channel`, `import`, `spawn`, `join`.
 
 #### **Identifiers**
 
@@ -44,7 +42,11 @@ The language supports a variety of built-in data types:
 | Keyword | VM Type | Description |
 | :--- | :--- | :--- |
 | `int` | `TYPE_INT32` | 32-bit signed integer. |
+| `short` | `TYPE_INT16` | 16-bit signed integer. |
+| `signed char` | `TYPE_INT8` | 8-bit signed integer. |
 | `long`, `long long` | `TYPE_INT64` | 64-bit signed integer. |
+| `unsigned int`, `unsigned short`, `unsigned long`, `unsigned char` | as `uint32`, `uint16`, `uint64`, `uint8` | The same types by C's names. So are `size_t`, `int32_t`, `uint8_t` and the others of `<stdint.h>`. |
+| `bool` | `TYPE_BOOLEAN` | `true` or `false`, which are the numbers 1 and 0. |
 | `float` | `TYPE_FLOAT` | 32-bit floating-point number. |
 | `double` | `TYPE_DOUBLE` | 64-bit floating-point number. |
 | `long double` | `TYPE_LONG_DOUBLE` | The machine's longest real: the same as a `double` on a Mac, an iPhone or an iPad, longer on Linux. There `0.1l` has all its digits and `0.1` those of a `double`, as in C. |
@@ -90,13 +92,20 @@ int table[MAX_SIZE];
 
 #### **Arrays**
 
-An array's size is known at compile time, and its elements count from 0. An index outside the array is a run-time error. An array has no initialiser list: assign its elements one by one. An array of `char` can start with a string.
+An array's size is known at compile time, and its elements count from 0. An index outside the array is a run-time error. An array can start with a list of values, which also gives the size when there is none between the brackets; what the list leaves out is 0. An array of `char` can start with a string.
 
 ```c
-int grid[2][3];
+int grid[2][3] = {{1, 2, 3}, {4}};
+int primes[] = {2, 3, 5, 7};
+int sparse[10] = {[2] = 5, [9] = 1};
+const char *names[] = {"red", "green"};
 char name[16] = "world";
 char tag[] = "abc"; // 4 characters, with the 0 at the end
 ```
+
+#### **Storage**
+
+`static` outside a function keeps a variable or function to its file, and in a function it makes a variable that keeps its value between calls. `extern`, `volatile`, `register` and `inline` are read and change nothing.
 
 ### **Expressions and Operators**
 
@@ -118,13 +127,14 @@ The language has C's operators, with C's precedence and results.
 | 12 | `||` | Left-to-right |
 | 13 | `?:` | Right-to-left |
 | 14 | `=` `+=` `-=` `*=` `/=` `%=` `&=` `^=` `|=` `<<=` `>>=` | Right-to-left |
+| 15 | `,` | Left-to-right |
 
 * An assignment is an expression with the value it stored. `i++` gives the value before the step and `++i` the one after it.
 * Integers narrower than `int` are computed as `int`. With a `uint32`, `uint64` or `long` in the operation, the result has C's type for the pair. `/` between integers drops the fraction, and dividing by 0 is a run-time error, also for reals.
 * A value is cut to its variable's type when it is stored: `int a = 2147483647; a = a + 1;` gives -2147483648. The result of an `int` operation that is not stored keeps more than 32 bits (C leaves this overflow undefined).
 * A real is not stored in an integer variable without a cast: write `int n = (int)x;`, which drops the fraction.
 * `+` also joins strings, and a string with a number, which becomes text. `==` and `<` compare the text of two `str` values, but the addresses of two `char*`: use `strcmp` there.
-* `sizeof` gives a type's or an expression's size in bytes, as in C.
+* `sizeof` gives a type's or an expression's size in bytes, as in C, and its value is a `size_t`: unsigned, with 64 bits.
 
 ### **Statements**
 
@@ -169,6 +179,7 @@ The language has C's operators, with C's precedence and results.
   As in C, a case without a `break` runs on into the next one, several labels can share statements, and `default` can stand anywhere. (Before version 2026-12-26-1 each case ended by itself.) `break` leaves the `switch`; `continue` goes on with the loop around it. A `switch` can also be on a `str`, with strings as its labels.
 * **`break` and `continue`:** Used to alter the flow of loops and `switch` statements.
 * **`return`:** Returns a value from a function.
+* **`goto`:** goes on at a label of the same function (`again:`).
 
 ### **Functions**
 
@@ -190,36 +201,46 @@ int add(int a, int b) {
 
 Arguments are passed by value, structs and strings included; an array is passed by its address. Functions can be called before the place where they are declared.
 
-A function's address is an `int`, and calling that `int` calls the function:
+A pointer to a function has C's type, and calling it calls the function. (An `int` can hold one too: `int f = &twice; f(4)`.)
 
 ```c
-int twice(int n) { return n * 2; }
+typedef int (*Op)(int, int);
+int add(int a, int b) { return a + b; }
+int apply(Op op, int a, int b) { return op(a, b); }
 
-int main() {
-  int f = &twice;
-  printf("%d\n", f(4)); // 8
+int main(void) {
+  Op table[] = {add};
+  printf("%d %d\n", apply(add, 2, 3), table[0](4, 5)); // 5 9
   return 0;
 }
 ```
 
-The program starts in `main`, which has no parameters: `paramcount()` and `paramstr(i)` give the program's arguments, and `paramstr(0)` is the file the program is in. What an `int main()` returns is the program's exit status. If it returns 0 although a run-time error ended one of the program's threads, the status is 1; `exit(0)` gives 0 in any case.
+The program starts in `main`. With parameters, `int main(int argc, char **argv)`, it gets the program's arguments, and `argv[0]` is the file the program is in; `paramcount()` and `paramstr(i)` give the same without them. What an `int main()` returns is the program's exit status. If it returns 0 although a run-time error ended one of the program's threads, the status is 1; `exit(0)` gives 0 in any case.
 
-### **Structs**
+### **Structs, unions, enums and `typedef`**
 
-Structs are user-defined data types that group together variables of different data types.
+A `struct` groups variables of different types:
 
 ```c
-struct MyStruct {
+struct Point {
   int x;
-  float y;
+  int y;
 };
+struct Point p = {1, 2};
+struct Point q = {.y = 5};
+q.x = 10;
+p = (struct Point){3, 4};
 ```
 
-You can then declare variables of this new type:
+A struct is copied when it is assigned, passed or returned. The fields of a `union` share one place: what was stored in the one is read from it. An `enum` names whole numbers, and a variable of its type is an `int`. `typedef` gives a type another name:
 
 ```c
-struct MyStruct s;
-s.x = 10;
+enum Color { RED, GREEN = 5, BLUE }; // 0, 5, 6
+typedef struct Node {
+  int value;
+  struct Node *next;
+} Node;
+typedef unsigned long Count;
 ```
 
 ### **Pointers**
@@ -237,7 +258,9 @@ int* p = &x;
 *p = 20; // x is now 20
 ```
 
-A pointer into an array can be moved and compared as in C: `p + 1`, `p++`, `q - p`, `p < q` and `p[i]`. It may not point before the array's first element. `new(&p)` gives `p` a new struct or value to point to, and `dispose(&p)` frees it.
+A pointer into an array can be moved and compared as in C: `p + 1`, `p++`, `q - p`, `p < q` and `p[i]`. It may not point before the array's first element. There are pointers to pointers (`int **pp`), and `void *` takes any.
+
+`malloc(n * sizeof(int))`, `calloc`, `realloc` and `free` work as in C. What the memory holds is known from the pointer it is given to, or from what is copied into it. A use behind its end, or after `free`, is a run-time error and not a read of something else. `new(&p)` gives `p` a new struct or value to point to, and `dispose(&p)` frees it.
 
 A `char*` points into a `char` array or a string, and `*p`, `p[i]` and `p++` read its bytes up to the 0 at the end:
 
@@ -255,14 +278,29 @@ A `str` is not an array: its characters count from 1 (`s[1]`), and they have no 
 
 ### **Preprocessor Directives**
 
-* **`#import "file"`**, also written `import "file";`: uses the functions, structs and global variables of another source file. The file is found beside the one that imports it, or in the library folders. A file that is imported more than once is loaded once, and two files can import each other.
+* **`#import "file"`**, also written `import "file";`: uses the functions, structs and global variables of another source file. The file is found beside the one that imports it, or in the library folders. A file that is imported more than once is loaded once, and two files can import each other. Its macros stay its own.
 * **`#include "file"`:** puts the file's text in place of the line. `#include <file>` is accepted and ignored, so a C program's standard headers can stay.
-* **`#ifdef`, `#ifndef`, `#else`, `#elif`, `#endif`:** For conditional compilation based on whether a symbol is defined.
-* **`#define NAME`:** defines a symbol for `#ifdef`, such as the guard of an included file. It cannot give the symbol a value.
+* **`#define NAME value`** and **`#define NAME(a, b) ...`:** macros as in C, with `#`, `##`, `...` and `__VA_ARGS__`, and `#undef`. `__FILE__` and `__LINE__` are there.
+* **`#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, `#endif`:** conditional compilation, with C's expressions and `defined(NAME)` in `#if`.
+* **`#error text`:** ends the compilation with the text.
+
+### **C's library**
+
+These can be used without their header, and a program that defines a function of one of these names keeps its own:
+
+* `<stdio.h>`: `printf`, `fprintf`, `sprintf`, `snprintf`, `scanf`, `fscanf`, `sscanf`, `puts`, `putchar`, `putc`, `fputs`, `fputc`, `getchar`, `getc`, `fgetc`, `ungetc`, `fgets`, `fopen`, `fclose`, `fread`, `fwrite`, `fseek`, `ftell`, `rewind`, `feof`, `ferror`, `clearerr`, `fflush`, `perror`, `remove`, `rename`, with `FILE`, `stdin`, `stdout` and `stderr`.
+* `<string.h>`: `strlen`, `strcpy`, `strncpy`, `strcat`, `strncat`, `strcmp`, `strncmp`, `strcasecmp`, `strncasecmp`, `strcoll`, `strnlen`, `strchr`, `strrchr`, `strstr`, `strspn`, `strcspn`, `strpbrk`, `strdup`, `strndup`, `strtok`, `strtok_r`, `strerror`, `memcpy`, `memmove`, `memset`, `memcmp`, `memchr`.
+* `<stdlib.h>`: `malloc`, `calloc`, `realloc`, `free`, `atoi`, `atol`, `atoll`, `atof`, `strtol`, `strtoll`, `strtoul`, `strtoull`, `strtod`, `strtof`, `abs`, `labs`, `llabs`, `rand`, `srand`, `qsort`, `bsearch`, `exit`, `abort`, `getenv`.
+* `<ctype.h>` whole, and of `<math.h>` the usual functions with `M_PI` and its like.
+* `<limits.h>`, `<stdint.h>`, `<float.h>` and `<stdbool.h>`; `assert`, `errno` with its names (`ENOENT`, `ERANGE`), `time`, `clock` and `difftime`.
+
+`fopen` gives `NULL` for a file it can't open when the program names the type `FILE`. In a program that keeps its files in `text` variables such a file ends the program, as before.
 
 ### **What C has and CLike does not**
 
-The compiler refuses each of these with a message that names it: `enum`, `typedef`, `union`, `static`, `goto`, `#define` with a value and `#if`, initialiser lists (`{1, 2, 3}`), the comma operator, pointers to pointers, C's function pointer types, `short`, `signed` and `unsigned` (see the `uint` types) and functions with `...`. C's library is not there either; the built-in functions below take its place, with `printf`, `fprintf`, `strcmp`, `strlen` and `exit` among them.
+The compiler refuses each of these with a message that names it: bit-fields, functions of the program's own with `...`, functions inside functions, arrays of pointers to arrays, functions that return a pointer to an array, `p++` on a pointer to a whole array, and casts that look at one type's memory as another's, such as `int *` to `char *`. For the same reason `memset` with a byte other than 0 needs memory whose type is known.
+
+What works differently: `char` has no sign; dividing a real by 0 is a run-time error; a real is stored in an integer variable only through a cast; `static` names of two imported files must differ. Of C's library `atexit`, `localtime` and what else uses a `struct tm` are missing.
 
 ### **Threading and Synchronization**
 
@@ -287,7 +325,7 @@ join tid;
 
 ### **Built-in Functions**
 
-The C-like front end has access to the rich set of built-in functions provided by the PSCAL VM, including file I/O, string manipulation, mathematical functions, and more. Some common C library functions are also mapped to their Pascal equivalents (e.g., `strlen` is mapped to `length`).
+The C-like front end has access to the rich set of built-in functions provided by the PSCAL VM, including file I/O, string manipulation, mathematical functions, and more. C's own library is described above.
 
 Strings are edited with functions that return a new string; positions count from 1, as in `copy` and `pos`, and are clipped to the string:
 
@@ -303,8 +341,6 @@ Strings are edited with functions that return a new string; positions count from
 `getenv(name)` reads an environment variable and `realtimeclock()` gives the time in seconds, for measuring how long something takes.
 
 `systeminfo()` describes the machine as `key=value` lines: the OS and architecture, CPU counts, kinds and speeds, memory, NUMA nodes and GPUs. `systeminfo("cpu.logical")` returns one value as a string, `""` for a key the machine does not have, so a program can size its work to the machine. The keys are listed in pscal-core's `docs/pscal_vm_builtins.md`, and `examples/base/SystemInfoDemo` turns them into a work plan. `--deny sys` refuses it.
-
-C's string comparisons and error text: `strcmp(a, b)` and `strcasecmp(a, b)` (the latter ignoring case) return a negative number, 0 or a positive number as `a` sorts before, equal to or after `b`, and `strerror(code)` gives the text of an `errno` value. A program that defines its own `strcmp`, `strlen` or other C name keeps it.
 
 Also shared with Pascal (Free Pascal's names and meanings):
 

@@ -90,7 +90,7 @@ int clike_repl_main(int argc, char **argv) {
 
         char *pre_src = clikePreprocess(src, NULL, false);
 
-        ParserClike parser; initParserClike(&parser, pre_src ? pre_src : src);
+        ParserClike parser; initParserClike(&parser, pre_src ? pre_src : src, NULL);
         ASTNodeClike *prog = parseProgramClike(&parser);
         freeParserClike(&parser);
 
@@ -126,7 +126,7 @@ int clike_repl_main(int argc, char **argv) {
         if (clike_error_count == 0) {
             initSymbolSystemClike();
             clikeRegisterBuiltins();
-            analyzeSemanticsClike(prog, NULL);
+            analyzeSemanticsClike(prog);
         }
         if (clike_error_count == 0) {
             if (echoed && (clikeIsReal(&echoed->ctype) || clikeIsText(&echoed->ctype) || clikeIsCharPointer(&echoed->ctype))) {

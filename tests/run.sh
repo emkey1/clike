@@ -860,7 +860,7 @@ clike_translates() {
 }
 number_ways=vm,cache,bundle
 if clike_translates; then number_ways=vm,cache,bundle,native; fi
-for programs in c_programs c_files c_refused c_numbers; do
+for programs in c_programs c_language c_files c_refused c_numbers; do
     description="The programs of $programs.txt behave as recorded"
     ways="${CLIKE_C_WAYS:-vm,cache,bundle}"
     [ "$programs" != c_numbers ] || ways="${CLIKE_C_WAYS:-$number_ways}"

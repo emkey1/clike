@@ -13,6 +13,9 @@
  *  - do body while (cond)          is repeat body until not cond.
  *  - x op= v, x++                  are x = x op v, or a compound AST_ASSIGN when finding x has effects
  *    or the value x had before is wanted.
+ *  - a, b                          is an AST_SEQUENCE: what comes first, and then the value.
+ *  - T x = {...}                   is x, and an assignment for each value in the list (semantics.c).
+ *  - p = malloc(n)                 makes the block for what p points at: the VM's memory has types.
  */
 
 #include "clike/translate.h"
@@ -20,6 +23,7 @@
 #include "clike/builtins.h"
 #include "clike/errors.h"
 #include "clike/lexer.h"
+#include "clike/library.h"
 #include "clike/parser.h"
 #include "clike/semantics.h"
 #include "ast/ast.h"
@@ -124,6 +128,7 @@ static AST *typeNode(const ClikeType *t, int line) { // At most three levels: an
     if (t->pointer || t->whole) {
         ClikeType target = *t;
         if (t->whole) target.whole = false;
+        else if (t->more > 0) target.more--;
         else target.pointer = false;
         AST *pointer = mkBare(AST_POINTER_TYPE);
         pointer->var_type = TYPE_POINTER;
@@ -142,6 +147,8 @@ typedef struct SharedType {
 
 static PSCAL_THREAD_LOCAL SharedType *sharedTypes = NULL;
 static PSCAL_THREAD_LOCAL const ASTNodeClike *currentFunction = NULL;
+static PSCAL_THREAD_LOCAL AST *functionStart = NULL; // Of currentFunction: the variables made in front of its body
+static PSCAL_THREAD_LOCAL int hiddenCount = 0;
 
 static AST *sharedTypeNode(const ClikeType *t) {
     for (SharedType *s = sharedTypes; s; s = s->next) {
@@ -165,6 +172,8 @@ void clikeResetTranslateState(void) {
         sharedTypes = next;
     }
     currentFunction = NULL;
+    functionStart = NULL;
+    hiddenCount = 0;
 }
 
 static AST *typed(AST *n, const ClikeType *t) {
@@ -315,7 +324,24 @@ static AST *xExpr(ASTNodeClike *n);
 static AST *xAs(ASTNodeClike *n, const ClikeType *to, Sink sink);
 static AST *xPointer(ASTNodeClike *n, const ClikeType *to);
 static AST *xText(ASTNodeClike *n);
+static AST *xEffect(ASTNodeClike *n);
+static AST *xCond(ASTNodeClike *n);
+static AST *xList(ASTNodeClike *list);
+static AST *xAssign(ASTNodeClike *n, bool wanted);
+static bool isAllocation(const ASTNodeClike *n);
+static AST *xAllocation(ASTNodeClike *n, const ClikeType *to);
+static AST *asArgument(AST *x, const ASTNodeClike *param, int line);
 
+// `first, value`: the statement, which may be NULL, and then the value.
+static AST *sequence(AST *first, AST *value) {
+    if (!first) return value;
+    AST *n = mkBare(AST_SEQUENCE);
+    addChild(n, first);
+    setLeft(n, value);
+    n->var_type = value->var_type;
+    n->type_def = value->type_def;
+    return n;
+}
 static bool hasEffect(const ASTNodeClike *n) {
     if (!n || clikeNoRoomFor(n) || n->type == TCAST_SIZEOF) return false;
     if (n->type == TCAST_ASSIGN || n->type == TCAST_CALL || n->type == TCAST_THREAD_SPAWN || n->type == TCAST_THREAD_JOIN) {
@@ -443,6 +469,30 @@ static AST *rounded(AST *x, const ASTNodeClike *n, VarType type, int line) {
     return convert(x, x->var_type, type, TO_VALUE, line);
 }
 
+static bool isFunction(const ASTNodeClike *n) {
+    return n->type == TCAST_IDENTIFIER && n->decl && n->decl->type == TCAST_FUN_DECL;
+}
+
+// A pointer to a function: its address as a number, and 0 for NULL.
+static AST *xFunctionValue(ASTNodeClike *n) {
+    if (clikeIsNull(n)) return number(0, TYPE_INT64, n->token.line);
+    AST *x = xExpr(n);
+    if (x->type == AST_ADDR_OF) x->var_type = TYPE_INT64;
+    return x;
+}
+
+// Whether a FILE * is something else than NULL.
+static AST *xIsOpen(ASTNodeClike *file) {
+    return call("__cl_file", number('o', TYPE_INT32, file->token.line), xExpr(file), TYPE_BOOLEAN, file->token.line);
+}
+
+static AST *notOf(AST *x, int line) {
+    AST *not = mk(AST_UNARY_OP, TOKEN_NOT, "not", line);
+    setLeft(not, x);
+    not->var_type = TYPE_BOOLEAN;
+    return not;
+}
+
 static AST *xCompare(ASTNodeClike *n) {
     ASTNodeClike *l = n->left, *r = n->right;
     ClikeTokenType op = n->token.type;
@@ -468,6 +518,12 @@ static AST *xCompare(ASTNodeClike *n) {
     } else if (clikeIsText(a) || clikeIsText(b)) {
         left = clikeIsNull(l) ? xPointer(l, NULL) : xText(l);
         right = clikeIsNull(r) ? xPointer(r, NULL) : xText(r);
+    } else if (clikeIsFunctionPointer(a) || clikeIsFunctionPointer(b)) {
+        left = xFunctionValue(l);
+        right = xFunctionValue(r);
+    } else if (a->base == TYPE_FILE || b->base == TYPE_FILE) {
+        AST *open = xIsOpen(clikeIsNull(l) ? r : l);
+        return op == CLIKE_TOKEN_BANG_EQUAL ? open : notOf(open, line);
     } else if (isAddress(a) || isAddress(b)) {
         left = isAddress(a) || clikeIsNull(l) ? xPointer(l, NULL) : xExpr(l);
         right = isAddress(b) || clikeIsNull(r) ? xPointer(r, NULL) : xExpr(r);
@@ -541,7 +597,12 @@ static AST *xMinusOrNot(ASTNodeClike *n, bool *wide) {
 static AST *xCond(ASTNodeClike *n) {
     long long value;
     if (clikeConstValue(n, &value)) return truth(value != 0, n->token.line);
+    if (n->type == TCAST_COMMA) return sequence(xEffect(n->left), xCond(n->right));
     if (isArray(&n->ctype)) return truth(true, n->token.line);
+    if (n->ctype.base == TYPE_FILE && !n->ctype.pointer) return xIsOpen(n);
+    if (clikeIsFunctionPointer(&n->ctype)) {
+        return binary(CLIKE_TOKEN_BANG_EQUAL, false, xFunctionValue(n), number(0, TYPE_INT64, n->token.line), TYPE_BOOLEAN, n->token.line);
+    }
     if (clikeIsPointer(&n->ctype)) {
         return binary(CLIKE_TOKEN_BANG_EQUAL, false, xPointer(n, NULL), nil(), TYPE_BOOLEAN, n->token.line);
     }
@@ -559,10 +620,7 @@ static AST *xNot(ASTNodeClike *n) {
                     : isRealType(x->var_type) ? realNumber(0.0, x->var_type, line) : number(0, x->var_type, line);
         return binary(CLIKE_TOKEN_EQUAL_EQUAL, false, xExpr(x), zero, TYPE_BOOLEAN, line);
     }
-    AST *not = mk(AST_UNARY_OP, TOKEN_NOT, "not", line);
-    setLeft(not, xCond(x));
-    not->var_type = TYPE_BOOLEAN;
-    return not;
+    return notOf(xCond(x), line);
 }
 
 static AST *xLogical(ASTNodeClike *n) {
@@ -573,10 +631,6 @@ static AST *xVariable(const ASTNodeClike *decl, int line) {
     char name[MAX_SYMBOL_LENGTH];
     vmName(decl, name, sizeof(name));
     return typed(mk(AST_VARIABLE, TOKEN_IDENTIFIER, name, line), &decl->ctype);
-}
-
-static bool isFunction(const ASTNodeClike *n) {
-    return n->type == TCAST_IDENTIFIER && n->decl && n->decl->type == TCAST_FUN_DECL;
 }
 
 // A function named without calling it. The shared compiler knows its name.
@@ -632,10 +686,6 @@ static AST *xFirstElement(ASTNodeClike *n) {
     element.dims = 0;
     element.whole = false;
     ClikeType type = clikePointerTo(element);
-    if (n->ctype.pointer) {
-        unsupported(&n->token, "a pointer to a pointer is not supported");
-        return nil();
-    }
     if (n->type == TCAST_ARRAY_ACCESS && n->left->ctype.dims > 0) {
         ASTNodeClike *all = n->left;
         AST *address = all->ctype.whole ? xExpr(all) : addressOf(xExpr(all), NULL);
@@ -648,6 +698,83 @@ static AST *xFirstElement(ASTNodeClike *n) {
     return elementPointer(access, addressOf(xExpr(n), NULL), &type, line);
 }
 
+// Makes a variable at the start of the function, and returns its name in `name`.
+static void hiddenVariable(const ClikeType *type, char *name, size_t size) {
+    snprintf(name, size, "block__h%d", ++hiddenCount);
+    AST *decl = mkBare(AST_VAR_DECL);
+    addChild(decl, typed(mk(AST_VARIABLE, TOKEN_IDENTIFIER, name, 0), type));
+    setRight(decl, typeNode(type, 0));
+    decl->var_type = clikeTypeVar(type);
+    addChild(functionStart, decl);
+}
+
+static AST *hiddenAddress(const ClikeType *type, int line) {
+    char name[32];
+    hiddenVariable(type, name, sizeof(name));
+    return addressOf(typed(mk(AST_VARIABLE, TOKEN_IDENTIFIER, name, line), type), NULL);
+}
+
+static bool isCallOf(const ASTNodeClike *n, const char *name) {
+    return n->type == TCAST_CALL && !n->left && !n->decl && n->token.length == (int)strlen(name) &&
+           strncmp(n->token.lexeme, name, strlen(name)) == 0;
+}
+
+static bool isAllocation(const ASTNodeClike *n) {
+    return isCallOf(n, "malloc") || isCallOf(n, "calloc") || isCallOf(n, "realloc");
+}
+
+// What a pointer steps over.
+static ClikeType pointedTo(const ClikeType *pointer) {
+    ClikeType target = *pointer;
+    if (target.whole) target.whole = false;
+    else if (target.more > 0) target.more--;
+    else target.pointer = false;
+    return target;
+}
+
+static AST *xNumberOfBytes(ASTNodeClike *n) {
+    ClikeType bytes = clikeScalar(TYPE_INT64);
+    return xAs(n, &bytes, TO_VALUE);
+}
+
+/* malloc, calloc or realloc for a pointer of type `to`: the VM's block has elements of the type it points at.
+ * Without one, or for a void *, the block gets its type from the first pointer to something that it is
+ * assigned to (__cl_typed). Memory is always zero at first. */
+static AST *xAllocation(ASTNodeClike *n, const ClikeType *to) {
+    int line = n->token.line;
+    ClikeType any = clikePointerTo(clikeScalar(TYPE_VOID));
+    if (!to) to = &any;
+    if (!functionStart) {
+        unsupported(&n->token, "memory can only be allocated inside a function");
+        return nil();
+    }
+    if (to->whole) {
+        unsupported(&n->token, "a pointer to an array cannot get its memory from malloc; use a pointer to its element");
+        return nil();
+    }
+    ClikeType element = pointedTo(to);
+    bool resizes = isCallOf(n, "realloc");
+    AST *bytes = xNumberOfBytes(n->children[resizes ? 1 : 0]);
+    if (isCallOf(n, "calloc")) bytes = binary(CLIKE_TOKEN_STAR, true, bytes, xNumberOfBytes(n->children[1]), TYPE_INT64, line);
+    AST *result = call(resizes ? "__cl_realloc" : "__cl_alloc", hiddenAddress(to, line), bytes, TYPE_POINTER, line);
+    addChild(result, number(clikeIsVoidPointer(to) ? 0 : clikeSizeOf(&element), TYPE_INT64, line));
+    if (resizes) addChild(result, xPointer(n->children[0], NULL));
+    return typed(result, to);
+}
+
+// A void * that becomes a pointer to something: memory from malloc without a type yet gets this one.
+static AST *typedBlock(AST *x, const ASTNodeClike *n, const ClikeType *to) {
+    const ClikeType *from = &n->ctype;
+    if (!clikeAllocates() || !functionStart || !clikeIsVoidPointer(from) || from->const_target || to->whole ||
+        clikeIsVoidPointer(to) || x->type == AST_NIL || x->type == AST_ADDR_OF || (n->type == TCAST_CALL && !n->decl && !n->left)) {
+        return x;
+    }
+    ClikeType element = pointedTo(to);
+    AST *result = call("__cl_typed", x, hiddenAddress(to, n->token.line), TYPE_POINTER, n->token.line);
+    addChild(result, number(clikeSizeOf(&element), TYPE_INT64, n->token.line));
+    return result;
+}
+
 // A pointer, or what C makes one of: an array's name, text for a char*, NULL. `to` is the type it is
 // for, NULL if any will do.
 static AST *xPointer(ASTNodeClike *n, const ClikeType *to) {
@@ -655,6 +782,8 @@ static AST *xPointer(ASTNodeClike *n, const ClikeType *to) {
     int line = n->token.line;
     if (noRoom(line)) return mkBare(AST_NOOP);
     if (clikeIsNull(n)) return nil();
+    if (n->type == TCAST_COMMA) return sequence(xEffect(n->left), xPointer(n->right, to));
+    if (isAllocation(n)) return xAllocation(n, to);
     if (clikeIsText(from)) {
         ClikeType chars = clikePointerTo(clikeScalar(TYPE_CHAR));
         return typed(call("__pas_to_pchar", xExpr(n), number(1, TYPE_INT32, line), TYPE_POINTER, line), &chars);
@@ -690,18 +819,32 @@ static AST *xPointer(ASTNodeClike *n, const ClikeType *to) {
 
 // A str, or what CLike makes one of.
 static AST *xText(ASTNodeClike *n) {
+    if (n->type == TCAST_COMMA) return sequence(xEffect(n->left), xText(n->right));
     if (clikeIsCharPointer(&n->ctype) || clikeIsCharArray(&n->ctype)) {
         return call("__pas_pchar_to_string", xExpr(n), NULL, TYPE_UNICODE_STRING, n->token.line);
     }
     return xExpr(n);
 }
 
+// A number as a bool: whether it isn't 0.
+static AST *xTruth(ASTNodeClike *n) {
+    AST *x = xCond(n);
+    if (x->var_type == TYPE_BOOLEAN) return x;
+    int line = n->token.line;
+    AST *zero = x->var_type == TYPE_CHAR ? charNode(0, line)
+                : isRealType(x->var_type) ? realNumber(0.0, x->var_type, line) : number(0, x->var_type, line);
+    return binary(CLIKE_TOKEN_BANG_EQUAL, false, x, zero, TYPE_BOOLEAN, line);
+}
+
 /* n as a value of the type `to`, where C (or a cast) converts it. */
 static AST *xAs(ASTNodeClike *n, const ClikeType *to, Sink sink) {
     const ClikeType *from = &n->ctype;
     int line = n->token.line;
+    if (n->type == TCAST_COMMA) return sequence(xEffect(n->left), xAs(n->right, to, sink));
+    if (clikeIsFunctionPointer(to)) return xFunctionValue(n);
+    if (to->base == TYPE_FILE && clikeIsNull(n)) return typed(call("__cl_file", number('n', TYPE_INT32, line), nil(), TYPE_FILE, line), to);
     if (clikeIsPointer(to)) {
-        AST *x = xPointer(n, to);
+        AST *x = typedBlock(xPointer(n, to), n, to);
         return x->type == AST_NIL ? x : typed(x, to); // The same address, seen as another type
     }
     if (clikeIsText(to)) {
@@ -721,6 +864,7 @@ static AST *xAs(ASTNodeClike *n, const ClikeType *to, Sink sink) {
         long long code = (unsigned char)n->token.lexeme[0];
         return clikeIsReal(to) ? realNumber((double)code, to->base, line) : constant(code, to->base, line);
     }
+    if (to->base == TYPE_BOOLEAN) return xTruth(n);
     if (!isNumber(from)) return xExpr(n); // A function's address in an int
     long long value;
     if (clikeConstValue(n, &value)) {
@@ -747,12 +891,38 @@ static AST *assignment(ASTNodeClike *target, AST *value, int line) {
     return typed(n, &target->ctype);
 }
 
+// The characters of a text in an array that holds zeros.
+static AST *setCharacters(ASTNodeClike *target, const ClikeToken *text) {
+    AST *group = mkGroup();
+    ClikeType element = clikeScalar(TYPE_CHAR);
+    for (int i = 0; i < target->ctype.dim[0] && i < text->length; i++) {
+        AST *access;
+        if (target->type == TCAST_ARRAY_ACCESS) {
+            access = xAccess(target, 1); // m[2] with one more index
+            freeAST(access->children[access->child_count - 1]);
+            access->children[access->child_count - 1] = number(i, TYPE_INT64, text->line);
+            access->children[access->child_count - 1]->parent = access;
+        } else {
+            access = mkBare(AST_ARRAY_ACCESS);
+            setLeft(access, xExpr(target));
+            addChild(access, number(i, TYPE_INT64, text->line));
+            typed(access, &element);
+        }
+        AST *set = mk(AST_ASSIGN, TOKEN_ASSIGN, "=", text->line);
+        setLeft(set, access);
+        setRight(set, charNode(text->lexeme[i], text->line));
+        addChild(group, typed(set, &element));
+    }
+    return group;
+}
+
 /* x = v, x op= v, x++. `wanted`: the assignment's value is used. */
 static AST *xAssign(ASTNodeClike *n, bool wanted) {
     ASTNodeClike *target = n->left;
     const ClikeType *to = &target->ctype;
     int line = n->token.line;
     ClikeTokenType op = clikeAssignOperator(n->token.type);
+    if (n->initial && n->right->type == TCAST_STRING && isArray(to)) return setCharacters(target, &n->right->token);
     if (op == CLIKE_TOKEN_EQUAL) return assignment(target, xAs(n->right, to, wanted ? TO_VALUE : sinkOf(target)), line);
 
     ClikeType result = clikeOperatorType(n, op);
@@ -808,6 +978,13 @@ static AST *xAssign(ASTNodeClike *n, bool wanted) {
 static AST *xMember(ASTNodeClike *n) {
     char name[MAX_SYMBOL_LENGTH];
     int line = n->token.line;
+    ASTNodeClike *comma = n->left;
+    if (comma->type == TCAST_COMMA) { // (struct P){1, 2}.x
+        n->left = comma->right;
+        AST *field = xMember(n);
+        n->left = comma;
+        return sequence(xEffect(comma->left), field);
+    }
     AST *base = xExpr(n->left);
     if (n->token.type == CLIKE_TOKEN_ARROW) {
         ClikeType record = clikeScalar(TYPE_RECORD);
@@ -834,7 +1011,7 @@ static AST *xAddress(ASTNodeClike *n) {
             unsupported(&n->token, "a pointer to a row of an array is not supported");
             return nil();
         }
-        if (base->ctype.dims == 0) {
+        if (base->ctype.dims == 0 || base->type == TCAST_COMMA) {
             // &p[i] is p + i
             AST *p = xExpr(base);
             AST *index = xIndex(target->children[0]);
@@ -867,18 +1044,106 @@ static const char *const kTakesChars[] = {
     "printf", "fprintf", "scanf", "readln", "read", "new", "dispose", "getmem", "freemem", "reallocmem", "setlength",
     "fillchar", "move", "blockread", "blockwrite", "low", "high"};
 
+static AST *xArgument(ASTNodeClike *arg) {
+    return isAddress(&arg->ctype) || clikeIsNull(arg) ? xPointer(arg, NULL) : xExpr(arg);
+}
+
+// The block that memcpy and the like are given, whatever pointer they are given for it.
+static AST *xBlockAddress(ASTNodeClike *n, long long *size) {
+    while (n->type == TCAST_CAST && clikeIsPointer(&n->ctype) && isAddress(&n->left->ctype)) n = n->left;
+    if (n->type == TCAST_ADDR && isArray(&n->left->ctype)) n = n->left;
+    ClikeType element = n->ctype;
+    if (isArray(&element) || element.whole) {
+        element.whole = false;
+        element.dims = 0;
+    } else if (clikeIsPointer(&element)) {
+        element = pointedTo(&element);
+    }
+    *size = clikeIsText(&n->ctype) ? 1 : element.base == TYPE_VOID && !element.pointer ? 0 : clikeSizeOf(&element);
+    return xPointer(n, NULL);
+}
+
+// The library functions whose arguments need more than their values.
+static AST *xLibraryCall(ASTNodeClike *n) {
+    int line = n->token.line, count = n->child_count;
+    long long first = 0, second = 0;
+    AST *result = NULL;
+    if (isAllocation(n)) return xAllocation(n, NULL);
+    if (isCallOf(n, "free")) return call("__cl_free", xPointer(n->children[0], NULL), NULL, TYPE_VOID, line);
+    if (isCallOf(n, "memset")) {
+        AST *block = xBlockAddress(n->children[0], &first);
+        ClikeType byte = clikeScalar(TYPE_INT32);
+        result = call("__cl_memset", block, xAs(n->children[1], &byte, TO_VALUE), TYPE_POINTER, line);
+        addChild(result, xNumberOfBytes(n->children[2]));
+        addChild(result, number(first, TYPE_INT64, line));
+        return typed(result, &n->ctype);
+    }
+    if (isCallOf(n, "strlen") && count == 1 && (clikeIsCharPointer(&n->children[0]->ctype) || clikeIsCharArray(&n->children[0]->ctype))) {
+        result = call("__cl_text", number('l', TYPE_INT32, line), xPointer(n->children[0], NULL), TYPE_INT64, line);
+        addChild(result, nil());
+        addChild(result, number(0, TYPE_INT32, line));
+        return convert(result, TYPE_INT64, TYPE_INT32, TO_VALUE, line);
+    }
+    if (isCallOf(n, "strcmp") && count == 2 && isAddress(&n->children[0]->ctype) && isAddress(&n->children[1]->ctype)) {
+        result = call("__cl_text", number('k', TYPE_INT32, line), xPointer(n->children[0], NULL), TYPE_INT64, line);
+        addChild(result, xPointer(n->children[1], NULL));
+        addChild(result, number(0, TYPE_INT32, line));
+        return convert(result, TYPE_INT64, TYPE_INT32, TO_VALUE, line);
+    }
+    bool compares = isCallOf(n, "memcmp");
+    if (compares || isCallOf(n, "memcpy") || isCallOf(n, "memmove")) {
+        AST *a = xBlockAddress(n->children[0], &first), *b = xBlockAddress(n->children[1], &second);
+        result = call(compares ? "__cl_memcmp" : "__cl_memcpy", a, b, compares ? TYPE_INT32 : TYPE_POINTER, line);
+        addChild(result, xNumberOfBytes(n->children[2]));
+        addChild(result, number(first, TYPE_INT64, line));
+        addChild(result, number(second, TYPE_INT64, line));
+        return compares ? result : typed(result, &n->ctype);
+    }
+    bool reads = isCallOf(n, "fread");
+    if (reads || isCallOf(n, "fwrite")) {
+        AST *block = xBlockAddress(n->children[0], &first);
+        result = call(reads ? "__cl_fread" : "__cl_fwrite", block, xNumberOfBytes(n->children[1]), TYPE_INT64, line);
+        addChild(result, xNumberOfBytes(n->children[2]));
+        addChild(result, xExpr(n->children[3]));
+        addChild(result, number(first, TYPE_INT64, line));
+        return result;
+    }
+    const char *name = NULL;
+    if (isCallOf(n, "sprintf") || isCallOf(n, "snprintf")) {
+        bool limited = n->token.length == 8;
+        result = call("__cl_sprintf", xPointer(n->children[0], NULL), limited ? xNumberOfBytes(n->children[1]) : number(-1, TYPE_INT64, line),
+                      TYPE_INT32, line);
+        for (int i = limited ? 2 : 1; i < count; i++) addChild(result, xArgument(n->children[i]));
+        return result;
+    }
+    if (isCallOf(n, "sscanf") || isCallOf(n, "fscanf")) {
+        result = call("__cl_scan", xArgument(n->children[0]), xArgument(n->children[1]), TYPE_INT32, line);
+        for (int i = 2; i < count; i++) addChild(result, xArgument(n->children[i]));
+        return result;
+    }
+    if (isCallOf(n, "scanf") && count > 0 && n->children[0]->type == TCAST_STRING) {
+        result = call("__cl_scan", nil(), xExpr(n->children[0]), TYPE_INT32, line);
+        for (int i = 1; i < count; i++) addChild(result, xArgument(n->children[i]));
+        return result;
+    }
+    if (clikeUsesCFiles() && isCallOf(n, "fopen")) name = "__cl_fopen";
+    else if (clikeUsesCFiles() && isCallOf(n, "fclose")) return call("__cl_file", number('c', TYPE_INT32, line), xExpr(n->children[0]), TYPE_INT32, line);
+    if (!name) return NULL;
+    result = mk(AST_PROCEDURE_CALL, TOKEN_IDENTIFIER, name, line);
+    for (int i = 0; i < count; i++) addChild(result, xText(n->children[i]));
+    return typed(result, &n->ctype);
+}
+
 static AST *xBuiltinCall(ASTNodeClike *n) {
     char name[MAX_SYMBOL_LENGTH];
     int line = n->token.line;
     snprintf(name, sizeof(name), "%.*s", n->token.length, n->token.lexeme);
+    AST *library = xLibraryCall(n);
+    if (library) return library;
     // scanf(x) reads a line's values into its variables, as readln does, and skips the blanks before a word
     bool scan = strcasecmp(name, "scanf") == 0;
-    if (scan && n->child_count > 0 && n->children[0]->type == TCAST_STRING) {
-        unsupported(&n->token, "scanf takes no format here: write scanf(x) or scanf(x, y), and the variables' types say what is read");
-        return nil();
-    }
     bool sets_first = NAME_IN(name, kSetsFirst);
-    bool chars = NAME_IN(name, kTakesChars);
+    bool chars = NAME_IN(name, kTakesChars) || strncmp(name, "__cl_", 5) == 0;
     const char *vm_name = scan ? "__scanf" : clikeCanonicalBuiltinName(name);
     if (n->ctype.base == TYPE_INT32 && (strcasecmp(name, "remove") == 0 || strcasecmp(name, "rename") == 0)) {
         vm_name = strcasecmp(name, "remove") == 0 ? "__remove" : "__rename"; // with paths, as in C
@@ -917,8 +1182,26 @@ static AST *asArgument(AST *x, const ASTNodeClike *param, int line) {
     }
 }
 
+// A call through a pointer to a function, whose parameters' types convert the arguments.
+static AST *xPointerCall(ASTNodeClike *n, AST *callee, const ClikeSignature *called) {
+    AST *result = mkBare(AST_PROCEDURE_CALL);
+    setLeft(result, callee);
+    for (int i = 0; i < n->child_count; i++) {
+        ASTNodeClike *arg = n->children[i];
+        bool known = called && !called->open && i < called->count;
+        ClikeType type = known ? called->parameters[i] : arg->ctype;
+        AST *x = !known && isAddress(&type) ? xPointer(arg, NULL) : xAs(arg, &type, TO_VALUE);
+        addChild(result, asArgument(x, NULL, n->token.line));
+    }
+    return typed(result, &n->ctype);
+}
+
 static AST *xCall(ASTNodeClike *n) {
     const ASTNodeClike *callee = n->decl;
+    if (n->left) return xPointerCall(n, xExpr(n->left), clikeIsFunctionPointer(&n->left->ctype) ? n->left->ctype.function : NULL);
+    if (callee && clikeIsFunctionPointer(&callee->ctype) && callee->type != TCAST_FUN_DECL) {
+        return xPointerCall(n, xVariable(callee, n->token.line), callee->ctype.function);
+    }
     if (!callee) return xBuiltinCall(n);
     char name[MAX_SYMBOL_LENGTH];
     vmName(callee, name, sizeof(name));
@@ -961,6 +1244,7 @@ static AST *xExpr(ASTNodeClike *n) {
             return textNode(n->token.lexeme, n->token.length, TYPE_STRING, line);
         case TCAST_IDENTIFIER:
             if (isFunction(n)) return addressOf(xFunctionName(n), NULL);
+            if (n->decl && n->decl->type == TCAST_ENUM_CONST) return constant(n->decl->value, n->ctype.base, line);
             if (n->decl) return xVariable(n->decl, line);
             {
                 // stdin, stdout or stderr
@@ -984,6 +1268,12 @@ static AST *xExpr(ASTNodeClike *n) {
         case TCAST_ASSIGN: return xAssign(n, true);
         case TCAST_ARRAY_ACCESS: {
             ASTNodeClike *base = n->left;
+            if (base->type == TCAST_COMMA && isArray(&base->ctype)) { // (int[]){1, 2, 3}[i]
+                n->left = base->right;
+                AST *element = xExpr(n);
+                n->left = base;
+                return sequence(xEffect(base->left), element);
+            }
             if (base->ctype.dims > 0 || !clikeIsPointer(&base->ctype)) return xAccess(n, 0);
             // p[0] is *p, whatever p points at, and p[i] is *(p + i) when p isn't a variable
             bool first = clikeConstValue(n->children[0], &value) && value == 0;
@@ -998,9 +1288,14 @@ static AST *xExpr(ASTNodeClike *n) {
         case TCAST_ADDR: return xAddress(n);
         case TCAST_DEREF: {
             AST *target = mkBare(AST_DEREFERENCE);
+            if (clikeIsFunctionPointer(&n->left->ctype)) { // *f is f
+                freeAST(target);
+                return xExpr(n->left);
+            }
             setLeft(target, xPointer(n->left, &n->left->ctype));
             return typed(target, &n->ctype);
         }
+        case TCAST_COMMA: return sequence(xEffect(n->left), xExpr(n->right));
         case TCAST_CAST: return xAs(n->left, &n->ctype, TO_VALUE);
         case TCAST_CALL: return xCall(n);
         case TCAST_THREAD_SPAWN: return newThreadSpawn(xExpr(n->left));
@@ -1021,11 +1316,41 @@ static AST *mkIf(AST *condition, AST *yes, AST *no) {
     return n;
 }
 
+static AST *setVariable(const ASTNodeClike *decl, AST *value, int line) {
+    AST *set = mk(AST_ASSIGN, TOKEN_ASSIGN, "=", line);
+    setLeft(set, xVariable(decl, line));
+    setRight(set, value);
+    return typed(set, &decl->ctype);
+}
+
+// The values of a list, in a variable that is all zeros first.
+static AST *xList(ASTNodeClike *list) {
+    AST *group = mkGroup();
+    const ASTNodeClike *place = list->child_count > 0 ? list->children[0]->left : NULL;
+    while (place && !place->initial) place = place->left;
+    if (place) {
+        AST *zero = mk(AST_PROCEDURE_CALL, TOKEN_IDENTIFIER, "default", list->token.line);
+        setRight(zero, typeNode(&place->decl->ctype, list->token.line));
+        addChild(group, setVariable(place->decl, typed(zero, &place->decl->ctype), list->token.line));
+    }
+    for (int i = 0; i < list->child_count; i++) addChild(group, xAssign(list->children[i], false));
+    return group;
+}
+
 // An expression whose value nobody uses; NULL when it does nothing.
 static AST *xEffect(ASTNodeClike *n) {
-    if (!hasEffect(n) || clikeNoRoomFor(n)) return NULL;
+    if (!n || !hasEffect(n) || clikeNoRoomFor(n)) return NULL;
     int line = n->token.line;
     switch (n->type) {
+        case TCAST_INIT_LIST: return xList(n);
+        case TCAST_COMMA: {
+            AST *first = xEffect(n->left), *second = xEffect(n->right);
+            if (!first || !second) return first ? first : second;
+            AST *group = mkGroup();
+            addChild(group, first);
+            addChild(group, second);
+            return group;
+        }
         case TCAST_ASSIGN: return xAssign(n, false);
         case TCAST_CALL:
         case TCAST_THREAD_SPAWN:
@@ -1065,9 +1390,67 @@ static AST *xInitialValue(ASTNodeClike *n, bool whole) {
     return typed(array, &n->ctype);
 }
 
+/* The list of constants that a plain array starts with, as one value; NULL when an assignment for each is needed.
+ * A long table is made of it at once. */
+static AST *constantList(const ASTNodeClike *n) {
+    const ASTNodeClike *list = n->left;
+    const ClikeType *t = &n->ctype;
+    ClikeType element = *t;
+    element.dims = 0;
+    if (t->dims != 1 || !isNumber(&element) || element.base == TYPE_BOOLEAN || list->child_count * 2 < t->dim[0]) return NULL;
+    long long value;
+    for (int i = 0; i < list->child_count; i++) {
+        const ASTNodeClike *set = list->children[i];
+        if (set->left->type != TCAST_ARRAY_ACCESS || !clikeConstValue(set->left->children[0], &value)) return NULL;
+        if (!clikeConstValue(set->right, &value) && set->right->type != TCAST_NUMBER && !isOneCharText(set->right)) return NULL;
+    }
+    AST *array = mkBare(AST_ARRAY_LITERAL);
+    array->var_type = TYPE_ARRAY;
+    for (int i = 0; i < t->dim[0]; i++) {
+        addChild(array, clikeIsReal(&element) ? realNumber(0.0, element.base, n->token.line) : constant(0, element.base, n->token.line));
+    }
+    for (int i = 0; i < list->child_count; i++) {
+        clikeConstValue(list->children[i]->left->children[0], &value);
+        freeAST(array->children[value]);
+        array->children[value] = xAs(list->children[i]->right, &element, TO_VALUE);
+        array->children[value]->parent = array;
+    }
+    return typed(array, t);
+}
+
+static bool startsWithList(const ASTNodeClike *n) {
+    return n->left && n->left->type == TCAST_INIT_LIST;
+}
+
+static bool startsAsNull(const ASTNodeClike *n) { // FILE *f = NULL is a file that isn't open
+    return n->left && n->ctype.base == TYPE_FILE && clikeIsNull(n->left);
+}
+
+// Gives a variable that is made already its first value; NULL when it has none.
+static AST *xFirstValue(ASTNodeClike *n) {
+    int line = n->token.line;
+    if (isArray(&n->ctype) && n->ctype.dim[0] == 0) return call("setlength", xVariable(n, line), xIndex(n->array_dim_exprs[0]), TYPE_VOID, line);
+    if (!n->left) return NULL;
+    AST *constants = startsWithList(n) ? constantList(n) : NULL;
+    if (startsWithList(n) && !constants) return xList(n->left);
+    return setVariable(n, constants ? constants : xInitialValue(n, true), line);
+}
+
 static AST *xVarDecl(ASTNodeClike *n, bool global) {
+    if (!global && (n->is_static || n->is_extern)) return NULL;
+    if (!global && n->hoisted) return xFirstValue(n);
     AST *decl = mkVarDecl(n, global);
-    if (n->left) setLeft(decl, xInitialValue(n, false));
+    AST *constants = startsWithList(n) ? constantList(n) : NULL;
+    if (constants) {
+        setLeft(decl, constants);
+    } else if (startsWithList(n)) {
+        AST *group = mkGroup();
+        addChild(group, decl);
+        addChild(group, xList(n->left));
+        return group;
+    } else if (n->left && !startsAsNull(n)) {
+        setLeft(decl, xInitialValue(n, false));
+    }
     if (!isArray(&n->ctype) || n->ctype.dim[0] > 0) return decl;
     // int a[n]: an array sized now
     AST *group = mkGroup();
@@ -1137,13 +1520,9 @@ static AST *xSwitch(ASTNodeClike *n) {
             ASTNodeClike *item = from->children[k];
             AST *s = NULL;
             if (item->type == TCAST_VAR_DECL) {
-                addChild(outer, mkVarDecl(item, false));
-                if (item->left) {
-                    s = mk(AST_ASSIGN, TOKEN_ASSIGN, "=", item->token.line);
-                    setLeft(s, xVariable(item, item->token.line));
-                    setRight(s, xInitialValue(item, true));
-                    typed(s, &item->ctype);
-                }
+                if (item->is_static || item->is_extern) continue;
+                if (!item->hoisted) addChild(outer, mkVarDecl(item, false));
+                s = xFirstValue(item);
             } else {
                 s = xStmt(item);
             }
@@ -1186,6 +1565,18 @@ static AST *xStmt(ASTNodeClike *n) {
             return loop;
         }
         case TCAST_FOR: return xFor(n);
+        case TCAST_ENUM_CONST: return NULL;
+        case TCAST_LABEL:
+        case TCAST_GOTO: {
+            char name[MAX_SYMBOL_LENGTH];
+            const ASTNodeClike *label = n->type == TCAST_LABEL ? n : n->decl;
+            snprintf(name, sizeof(name), "%.*s__l%d", label->token.length, label->token.lexeme, label->name_tag);
+            if (n->type == TCAST_GOTO) return mk(AST_GOTO, TOKEN_IDENTIFIER, name, line);
+            addChild(functionStart, mk(AST_LABEL_DECL, TOKEN_IDENTIFIER, name, line));
+            AST *place = mk(AST_LABEL, TOKEN_IDENTIFIER, name, line);
+            setLeft(place, xBody(n->left));
+            return place;
+        }
         case TCAST_SWITCH: return xSwitch(n);
         case TCAST_BREAK: return mk(AST_BREAK, TOKEN_BREAK, "break", line);
         case TCAST_CONTINUE: return mk(AST_CONTINUE, TOKEN_CONTINUE, "continue", line);
@@ -1203,7 +1594,7 @@ static AST *xStmt(ASTNodeClike *n) {
 // Whether control can't come out at the end of a statement. A loop counts as one it can leave.
 static bool neverEnds(const ASTNodeClike *n) {
     if (!n || clikeNoRoomFor(n)) return false;
-    if (n->type == TCAST_RETURN) return true;
+    if (n->type == TCAST_RETURN || n->type == TCAST_GOTO) return true;
     if (n->type == TCAST_COMPOUND) return n->child_count > 0 && neverEnds(n->children[n->child_count - 1]);
     return n->type == TCAST_IF && neverEnds(n->right) && neverEnds(n->third);
 }
@@ -1215,7 +1606,9 @@ static AST *emptyResult(const ClikeType *t, int line) {
     if (clikeIsPointer(t)) value = nil();
     else if (clikeIsText(t)) value = textNode("", 0, TYPE_STRING, line);
     else if (clikeIsReal(t)) value = realNumber(0.0, t->base, line);
+    else if (t->base == TYPE_BOOLEAN) value = truth(false, line);
     else if (clikeIsInt(t)) value = constant(0, t->base, line);
+    else if (clikeIsFunctionPointer(t)) value = number(0, TYPE_INT64, line);
     else return NULL;
     AST *result = mk(AST_RETURN, TOKEN_RETURN, "return", line);
     setLeft(result, value);
@@ -1242,6 +1635,16 @@ static void copyParameter(ASTNodeClike *param, AST *parameter, AST *body) {
     addChild(body, variable);
 }
 
+static void declareHoisted(ASTNodeClike *n) {
+    if (!n || clikeNoRoomFor(n)) return;
+    if (n->type == TCAST_VAR_DECL && n->hoisted) addChild(functionStart, mkVarDecl(n, false));
+    if (n->type == TCAST_EXPR_STMT) return;
+    declareHoisted(n->left);
+    declareHoisted(n->right);
+    declareHoisted(n->third);
+    for (int i = 0; i < n->child_count; i++) declareHoisted(n->children[i]);
+}
+
 static AST *xFunction(ASTNodeClike *f) {
     char name[MAX_SYMBOL_LENGTH];
     int line = f->token.line;
@@ -1256,7 +1659,11 @@ static AST *xFunction(ASTNodeClike *f) {
         if (needsVariable(f, f->left->children[i])) copyParameter(f->left->children[i], parameter, body);
     }
     currentFunction = f;
+    functionStart = body;
+    for (int i = 0; i < f->child_count; i++) addChild(body, mkVarDecl(f->children[i], false)); // (type){...}
+    if (f->uses_goto) declareHoisted(f->right);
     AST *statements = xBlock(f->right);
+    functionStart = NULL;
     currentFunction = NULL;
     if (body->child_count > 0) {
         addChild(body, statements);
@@ -1282,12 +1689,23 @@ static AST *recordType(const ASTNodeClike *decl) {
     return record;
 }
 
+// A union's fields are the arms of a variant record, which all begin at one place.
+static void overlapFields(AST *record, int number) {
+    record->i_val = 1;
+    for (int i = 0; i < record->child_count; i++) {
+        record->children[i]->i_val = number << 16 | (i + 1);
+        record->children[i]->children[0]->i_val = 0;
+    }
+}
+
 void clikeRegisterStructTypes(void) {
+    int unions = 0;
     for (ClikeStruct *s = clikeStructList(); s; s = s->next) {
         if (!s->decl || s->record) continue;
         char name[MAX_SYMBOL_LENGTH];
         recordName(s, name, sizeof(name));
         AST *record = recordType(s->decl);
+        if (s->is_union) overlapFields(record, ++unions & 0x7FFF);
         insertType(name, record); // Keeps a copy
         freeAST(record);
         s->record = lookupType(name);
@@ -1307,9 +1725,31 @@ static void addStructs(ASTNodeClike *tree, AST *decls) {
     }
 }
 
-static void addVariables(ASTNodeClike *tree, AST *decls) {
+// Whether a global's first value can be set before the program's statements run.
+static bool isConstant(const ASTNodeClike *n) {
+    long long value;
+    return !n->left || n->left->type == TCAST_NUMBER || n->left->type == TCAST_STRING || startsAsNull(n) || clikeConstValue(n->left, &value);
+}
+
+/* A global with a list that isn't one constant gets its values in front of main. So does every global after it
+ * whose first value may use one of those. */
+static void addGlobal(ASTNodeClike *n, AST *decls, AST *firsts) {
+    if (n->is_extern) return;
+    bool list = startsWithList(n);
+    AST *constants = list ? constantList(n) : NULL;
+    if (constants) freeAST(constants);
+    if (list ? constants != NULL : isConstant(n) || firsts->child_count == 0) {
+        addChild(decls, xVarDecl(n, true));
+        return;
+    }
+    addChild(decls, mkVarDecl(n, true));
+    AST *first = xFirstValue(n);
+    if (first) addChild(firsts, first);
+}
+
+static void addVariables(ASTNodeClike *tree, AST *decls, AST *firsts) {
     for (int i = 0; i < tree->child_count; i++) {
-        if (tree->children[i]->type == TCAST_VAR_DECL) addChild(decls, xVarDecl(tree->children[i], true));
+        if (tree->children[i]->type == TCAST_VAR_DECL) addGlobal(tree->children[i], decls, firsts);
     }
 }
 
@@ -1368,7 +1808,7 @@ const ASTNodeClike *clikeFindMain(ASTNodeClike *program) {
 static void addMainCall(ASTNodeClike *program, AST *decls, AST *stmts) {
     const ASTNodeClike *entry = clikeFindMain(program);
     if (!entry) return;
-    AST *run = mk(AST_PROCEDURE_CALL, TOKEN_IDENTIFIER, "main", 0);
+    AST *run = mk(AST_PROCEDURE_CALL, TOKEN_IDENTIFIER, clikeStartsWithArguments() ? CLIKE_START_FUNCTION : "main", 0);
     if (!clikeIsInt(&entry->ctype)) {
         addChild(stmts, run);
         return;
@@ -1409,7 +1849,8 @@ AST *translateClikeToShared(ASTNodeClike *program) {
     int errors = clike_error_count;
     int count = clikeModuleCount();
     for (int i = 0; i <= count; i++) addStructs(i < count ? clikeModuleTree(i) : program, decls);
-    for (int i = 0; i <= count; i++) addVariables(i < count ? clikeModuleTree(i) : program, decls);
+    for (int i = 0; i <= count; i++) addVariables(i < count ? clikeModuleTree(i) : program, decls, stmts);
+    for (int i = 0; i < clikeStaticCount(); i++) addGlobal(clikeStatic(i), decls, stmts);
     for (int i = 0; i <= count; i++) addFunctions(i < count ? clikeModuleTree(i) : program, decls);
     if (clike_error_count > errors) {
         freeAST(root);

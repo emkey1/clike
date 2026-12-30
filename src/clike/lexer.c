@@ -354,13 +354,7 @@ static bool directive(ClikeLexer *lexer, ClikeToken *out) {
         return false;
     }
     const char *error = "this '#' directive is not supported";
-    if (wordIs(word, length, "define")) {
-        error = "#define with a value is not supported; use a const variable, or a function for a macro";
-    } else if (wordIs(word, length, "undef")) {
-        error = "#undef is not supported";
-    } else if (wordIs(word, length, "if")) {
-        error = "#if is not supported; use #ifdef or #ifndef";
-    } else if (wordIs(word, length, "error")) {
+    if (wordIs(word, length, "error")) {
         error = "the program stops the compilation here with #error";
     } else if (wordIs(word, length, "include")) {
         error = "#include needs \"file\" or <file>";

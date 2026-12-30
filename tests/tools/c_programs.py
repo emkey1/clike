@@ -30,15 +30,23 @@ import sys
 import tempfile
 
 NO_NETWORK = "this build omits libcurl-based networking"
-C_START = """#include <math.h>
+C_START = """#include <ctype.h>
+#include <float.h>
+#include <limits.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <errno.h>
 typedef uint8_t byte, uint8;
 typedef uint16_t uint16;
 typedef uint32_t uint32;
 typedef uint64_t uint64;
+#line 1
 """
 
 

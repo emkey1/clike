@@ -218,7 +218,9 @@ static void listFiles(ClikeProgram *program) {
     program->files = (const char **)malloc(sizeof(char *) * (size_t)(included + modules));
     if (!program->files) return;
     for (int i = 0; i < included; i++) program->files[program->file_count++] = headers[i];
-    for (int i = 0; i < modules; i++) program->files[program->file_count++] = clikeModulePath(i);
+    for (int i = 0; i < modules; i++) {
+        if (clikeModulePath(i)) program->files[program->file_count++] = clikeModulePath(i);
+    }
 }
 
 int clike_main(int argc, char **argv) {
@@ -388,7 +390,7 @@ int clike_main(int argc, char **argv) {
     }
 
     ParserClike parser;
-    initParserClike(&parser, program.text);
+    initParserClike(&parser, program.text, path);
     program.tree = parseProgramClike(&parser);
     freeParserClike(&parser);
     exploreTree("parsed", program.tree);
@@ -425,7 +427,7 @@ int clike_main(int argc, char **argv) {
 
     initSymbolSystemClike();
     clikeRegisterBuiltins();
-    analyzeSemanticsClike(program.tree, path);
+    analyzeSemanticsClike(program.tree);
     exploreTree("checked", program.tree);
     CLIKE_VERIFY("semantic analysis");
 

@@ -88,6 +88,8 @@ set(CLIKE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/clike/translate.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/clike/opt.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/clike/preproc.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/clike/macros.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/clike/library.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/clike/state.c
 )
 

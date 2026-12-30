@@ -29,8 +29,53 @@ ClikeType clikeScalar(VarType base) {
 
 ClikeType clikePointerTo(ClikeType target) {
     target.whole = target.dims > 0;
-    if (!target.whole) target.pointer = true;
+    if (target.whole) return target;
+    if (target.pointer) {
+        if (target.more == 0) target.const_base = target.const_target;
+        target.const_target = false;
+        target.more++;
+    }
+    target.pointer = true;
     return target;
+}
+
+static PSCAL_THREAD_LOCAL ClikeSignature *signatures = NULL;
+
+ClikeType clikeFunctionType(ClikeType result, const ClikeType *parameters, int count, bool open) {
+    ClikeType type = clikeScalar(TYPE_INT64);
+    for (type.function = signatures; type.function; type.function = type.function->next) {
+        const ClikeSignature *known = type.function;
+        bool same = known->count == count && known->open == open && clikeSameType(&known->result, &result);
+        for (int i = 0; same && i < count; i++) same = clikeSameType(&known->parameters[i], &parameters[i]);
+        if (same) return type;
+    }
+    ClikeSignature *made = (ClikeSignature*)calloc(1, sizeof(ClikeSignature));
+    if (made && count > 0) made->parameters = (ClikeType*)malloc(sizeof(ClikeType) * (size_t)count);
+    if (!made || (count > 0 && !made->parameters)) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
+    }
+    made->result = result;
+    made->open = open;
+    made->count = count;
+    if (count > 0) memcpy(made->parameters, parameters, sizeof(ClikeType) * (size_t)count);
+    made->next = signatures;
+    signatures = made;
+    type.function = made;
+    return type;
+}
+
+void clikeFreeSignatures(void) {
+    while (signatures) {
+        ClikeSignature *next = signatures->next;
+        free(signatures->parameters);
+        free(signatures);
+        signatures = next;
+    }
+}
+
+bool clikeIsFunctionPointer(const ClikeType *type) {
+    return type->function && !type->pointer && !type->whole && type->dims == 0;
 }
 
 VarType clikeTypeVar(const ClikeType *type) {
@@ -40,8 +85,8 @@ VarType clikeTypeVar(const ClikeType *type) {
 }
 
 bool clikeSameType(const ClikeType *a, const ClikeType *b) {
-    if (a->base != b->base || a->record != b->record || a->pointer != b->pointer || a->whole != b->whole ||
-        a->dims != b->dims) {
+    if (a->base != b->base || a->record != b->record || a->function != b->function || a->pointer != b->pointer ||
+        a->more != b->more || a->whole != b->whole || a->dims != b->dims) {
         return false;
     }
     for (int i = 0; i < a->dims; i++) {
@@ -66,6 +111,9 @@ static const char *baseTypeName(const ClikeType *type) {
         case TYPE_CHAR: return "char";
         case TYPE_BYTE: return "byte";
         case TYPE_WORD: return "word";
+        case TYPE_BOOLEAN: return "bool";
+        case TYPE_INT8: return "int8_t";
+        case TYPE_INT16: return "short";
         case TYPE_UINT8: return "uint8";
         case TYPE_UINT16: return "uint16";
         case TYPE_UINT32: return "uint32";
@@ -80,11 +128,33 @@ static const char *baseTypeName(const ClikeType *type) {
     }
 }
 
+// "int (*)(int, char*)". What its parameters are is left out where a function takes or gives another.
+static int functionName(const ClikeSignature *function, char *buffer, size_t size) {
+    char name[64];
+    int used = 0;
+#define ADD(...) (used += snprintf(buffer + used, used < (int)size ? size - (size_t)used : 0, __VA_ARGS__))
+    const ClikeType *result = &function->result;
+    ADD("%s (*)(", result->function ? "function" : clikeTypeName(result, name, sizeof(name)));
+    for (int i = 0; i < function->count; i++) {
+        const ClikeType *parameter = &function->parameters[i];
+        ADD("%s%s", i > 0 ? ", " : "", parameter->function ? "function" : clikeTypeName(parameter, name, sizeof(name)));
+    }
+    ADD(")");
+#undef ADD
+    return used < (int)size ? used : (int)size - 1;
+}
+
 const char *clikeTypeName(const ClikeType *type, char *buffer, size_t size) {
-    int used = type->base == TYPE_RECORD && type->record
-        ? snprintf(buffer, size, "struct %s", type->record->name)
+    int used = type->function ? functionName(type->function, buffer, size)
+        : type->base == TYPE_RECORD && type->record
+        ? (type->record->unnamed && type->record->alias)
+            ? snprintf(buffer, size, "%s", type->record->alias)
+            : snprintf(buffer, size, "%s %s", type->record->is_union ? "union" : "struct",
+                       type->record->unnamed ? "without a name" : type->record->name)
         : snprintf(buffer, size, "%s", baseTypeName(type));
-    if (type->pointer) used += snprintf(buffer + used, used < (int)size ? size - (size_t)used : 0, "*");
+    for (int i = 0; type->pointer && i <= type->more; i++) {
+        used += snprintf(buffer + used, used < (int)size ? size - (size_t)used : 0, "*");
+    }
     if (type->whole) used += snprintf(buffer + used, used < (int)size ? size - (size_t)used : 0, " (*)");
     for (int i = 0; i < type->dims && used < (int)size; i++) {
         if (type->dim[i] > 0) used += snprintf(buffer + used, size - (size_t)used, "[%d]", type->dim[i]);
@@ -195,6 +265,11 @@ ASTNodeClike *cloneASTClike(ASTNodeClike *node) {
     copy->decl = node->decl;
     copy->is_const = node->is_const;
     copy->value_before = node->value_before;
+    copy->is_static = node->is_static;
+    copy->is_extern = node->is_extern;
+    copy->initial = node->initial;
+    copy->uses_goto = node->uses_goto;
+    copy->hoisted = node->hoisted;
     copy->name_tag = node->name_tag;
     copy->has_value = node->has_value;
     copy->value = node->value;
@@ -295,6 +370,12 @@ const char *clikeNodeTypeToString(ASTNodeTypeClike type) {
         case TCAST_THREAD_JOIN: return "THREAD_JOIN";
         case TCAST_CAST: return "CAST";
         case TCAST_IMPORT: return "IMPORT";
+        case TCAST_ENUM_CONST: return "ENUM_CONST";
+        case TCAST_INIT_LIST: return "INIT_LIST";
+        case TCAST_DESIGNATED: return "DESIGNATED";
+        case TCAST_COMMA: return "COMMA";
+        case TCAST_GOTO: return "GOTO";
+        case TCAST_LABEL: return "LABEL";
     }
     return "?";
 }

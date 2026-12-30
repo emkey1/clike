@@ -51,6 +51,13 @@ int clikeGetBuiltinID(const char *name) {
 void clikeRegisterBuiltins(void) {
     registerAllBuiltins();
     registerBuiltinFunction("scanf", AST_FUNCTION_DECL, NULL);
+    /* C's names for what translate.c writes as calls of the VM's __cl_ functions */
+    static const char *const kTranslated[] = {"malloc", "calloc", "realloc", "memcpy", "memmove", "memset", "memcmp",
+                                              "fread", "fwrite", "sprintf", "snprintf", "sscanf", "fscanf"};
+    for (size_t i = 0; i < sizeof(kTranslated) / sizeof(kTranslated[0]); i++) {
+        registerBuiltinFunction(kTranslated[i], AST_FUNCTION_DECL, NULL);
+    }
+    registerBuiltinFunction("free", AST_PROCEDURE_DECL, NULL);
     registerBuiltinFunction("itoa", AST_FUNCTION_DECL, NULL);
     registerBuiltinFunction("atoi", AST_FUNCTION_DECL, NULL);
     registerBuiltinFunction("exit", AST_FUNCTION_DECL, NULL);

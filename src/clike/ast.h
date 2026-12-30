@@ -40,21 +40,32 @@ typedef enum {
     TCAST_THREAD_SPAWN,
     TCAST_THREAD_JOIN,
     TCAST_CAST,        // left = operand, ctype = the type it is converted to
-    TCAST_IMPORT       // token = the path of an imported file
+    TCAST_IMPORT,      // token = the path of an imported file
+    TCAST_ENUM_CONST,  // A name of an enum: left = its value as written, or NULL for one more than the last
+    TCAST_INIT_LIST,   // {1, 2, .x = 3}: what stands in it; checked, the assignments it comes to
+    TCAST_DESIGNATED,  // .x[2] = value in such a list: children = the fields and indexes, left = the value
+    TCAST_COMMA,       // left, right
+    TCAST_GOTO,        // token = the label's name
+    TCAST_LABEL        // token = its name, left = the statement behind it, if that belongs to it
 } ASTNodeTypeClike;
 
 #define CLIKE_MAX_DIMS 8
+#define CLIKE_MAX_PARAMETERS 64
 
 typedef struct ClikeStruct ClikeStruct;
+typedef struct ClikeSignature ClikeSignature;
 
 // A C type: a value, an array of values, a pointer to a value or to a whole array, or an array of
-// pointers.
+// pointers. A pointer to a function is a value, whose base is TYPE_INT64: the VM keeps its address so.
 typedef struct ClikeType {
     VarType base;          // TYPE_UNKNOWN: not worked out yet
     ClikeStruct *record;   // base is TYPE_RECORD
+    ClikeSignature *function; // A pointer to a function, or what base is of
     bool pointer;          // A pointer to base; with dims, an array of pointers
+    int more;              // How many further '*' it has: 1 for int **p
     bool whole;            // A pointer to a whole array: &arr, or a parameter with two dimensions
     bool const_target;     // const char *p: what it points at is read only
+    bool const_base;       // const char **p: what lies behind all the pointers is
     int dims;
     int dim[CLIKE_MAX_DIMS]; // 0: known only when the program runs
 } ClikeType;
@@ -70,6 +81,11 @@ typedef struct ASTNodeClike {
     int is_const;           // Non-zero if this declaration is const-qualified
     bool value_before;      // x++: the assignment's value is what x held before
     int name_tag;           // Not 0: written name__c<tag> for the VM, which ignores case (semantics.c)
+    bool is_static;         // A variable of a function that lives as long as the program
+    bool is_extern;         // Declared here and made elsewhere: extern int x;
+    bool initial;           // An assignment that gives a variable its first value, const or not
+    bool uses_goto;         // A function with a goto in it
+    bool hoisted;           // A variable that is made at the start of its function (semantics.c)
     bool checked;           // A function whose parameters' types are worked out (semantics.c)
     bool changed;           // A variable that is assigned to; a function whose address is used
     bool has_value;         // A const whose value the compiler knows
@@ -87,8 +103,21 @@ typedef struct ASTNodeClike {
 
 struct AST;
 
+// What a pointer to a function points to. There is one for each kind of function, so that pointers to them compare.
+struct ClikeSignature {
+    ClikeType result;
+    bool open;              // int f(): the parameters are not known
+    int count;
+    ClikeType *parameters;
+    struct ClikeSignature *next;
+};
+
 struct ClikeStruct {
     char *name;
+    bool is_union;
+    bool unnamed;           // struct {...} x; its name is made up
+    bool met;               // It is known whether it is a struct or a union
+    char *alias;            // typedef struct {...} alias;
     ASTNodeClike *decl;     // The TCAST_STRUCT_DECL, whose children are its fields; NULL until defined
     struct AST *record;     // The VM's record type (translate.c)
     bool checked;
@@ -99,6 +128,9 @@ struct ClikeStruct {
 
 ClikeType clikeScalar(VarType base);
 ClikeType clikePointerTo(ClikeType target);
+ClikeType clikeFunctionType(ClikeType result, const ClikeType *parameters, int count, bool open);
+void clikeFreeSignatures(void);
+bool clikeIsFunctionPointer(const ClikeType *type);
 VarType clikeTypeVar(const ClikeType *type);
 bool clikeSameType(const ClikeType *a, const ClikeType *b);
 void clikeSetType(ASTNodeClike *node, ClikeType type);

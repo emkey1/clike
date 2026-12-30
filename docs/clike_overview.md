@@ -24,19 +24,21 @@ Pscal virtual machine.
 - **Standard string helpers** – Built-ins such as `strlen`, `copy` and
   `upcase` (also available as `toupper`) aid string handling; `upcase`
   converts a single character to uppercase.
-- **Dynamic allocation** – Use `new(&node);` to allocate structures;
+- **Dynamic allocation** – `malloc` and `free`, or `new(&node);` for one structure;
   fields are accessed with the usual `->` syntax.
 
 ## Language Features
 
-The language aims to resemble a tiny subset of C while remaining easy to map
-to the VM:
+The language is C without what needs bare memory, so most small C programs run as they
+are, and it has the VM's strings, threads and built-ins besides:
 
-- **Types** – `byte`, `int`, `long`, `long long`, `uint8` to `uint64`,
-  `float`, `double`, `long double`, `char`, `str`, `text`, `mstream`, arrays
-  and `struct` declarations.
-- **Control flow** – `if`, `while`, `for`, `do … while` and `switch` with
-  `break` and `continue`.
+- **Types** – C's number types with `unsigned` and `size_t`, `bool`, `char`, arrays,
+  `struct`, `union`, `enum`, `typedef`, pointers to anything, functions included;
+  and `str`, `text`, `mstream`, `byte`, `uint8` to `uint64`.
+- **Control flow** – `if`, `while`, `for`, `do … while`, `switch` and `goto`.
+- **Macros** – `#define` with values and parameters, `#if`, `#include`.
+- **C's library** – most of `stdio.h`, `string.h`, `stdlib.h`, `ctype.h` and
+  `math.h`, without their headers too.
 - **Functions** – Defined with a return type and parameter list. Pointer
   parameters allow pass‑by‑reference semantics.
 - **Structs and pointers** – `struct` aggregates fields. `new(&node)` allocates

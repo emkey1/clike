@@ -3,13 +3,25 @@
 
 #include "clike/ast.h"
 
-/* Loads the files the program imports, then checks all of it: every expression gets its C type
- * (ctype), every name its declaration (decl), and problems are printed and counted in
- * clike_error_count. The imported trees stay until clikeResetSemanticsState. */
-void analyzeSemanticsClike(ASTNodeClike *program, const char *current_path);
+/* Reads the file that `import` names, for the parser: its types count from there on. `importer` is the
+ * file the import stands in. */
+void clikeLoadImport(const ASTNodeClike *import, const char *importer);
+/* Checks the program and what it imports: every expression gets its C type (ctype), every name its
+ * declaration (decl), and problems are printed and counted in clike_error_count. The imported trees
+ * stay until clikeResetSemanticsState. */
+void analyzeSemanticsClike(ASTNodeClike *program);
 void clikeResetSemanticsState(void);
 
-/* The imported files, each after the ones it imports itself. */
+/* The variables that are static inside a function. */
+int clikeStaticCount(void);
+ASTNodeClike *clikeStatic(int index);
+/* Whether the program calls malloc or one like it. */
+bool clikeAllocates(void);
+/* Whether main has the parameters (int argc, char **argv). */
+bool clikeStartsWithArguments(void);
+
+/* The imported files, each after the ones it imports itself, then the parts of C's library that the
+ * program uses. Those have no path. */
 int clikeModuleCount(void);
 const char *clikeModulePath(int index);
 ASTNodeClike *clikeModuleTree(int index);
@@ -23,6 +35,8 @@ bool clikeIsInt(const ClikeType *type);
 bool clikeIsReal(const ClikeType *type);
 bool clikeIsText(const ClikeType *type);
 bool clikeIsPointer(const ClikeType *type);
+bool clikeIsVoidPointer(const ClikeType *type);
+long long clikeSizeOf(const ClikeType *type);
 bool clikeIsCharPointer(const ClikeType *type);
 bool clikeIsCharArray(const ClikeType *type);
 /* NULL, or a 0 where a pointer is wanted. */
