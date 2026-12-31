@@ -692,11 +692,12 @@ EOF
 
 # A cached program is compiled again when a file it includes or imports has changed.
 clike_cache_changed_file_test() {
-    local src_dir line out
-    src_dir=$(mktemp -d)
+    local top_dir src_dir line out
+    top_dir=$(mktemp -d) && [ -n "$top_dir" ] || return 1
     local issues=()
     for line in '#include "part.cl"' '#import "part.cl"' 'import "part.cl";'; do
-        rm -rf "$src_dir"/*
+        # A new folder each time, so there is nothing to empty: a removal of "$dir"/* with no $dir is one of the whole disk.
+        src_dir=$(mktemp -d "$top_dir/XXXXXX") || return 1
         printf 'int part() { return 1; }\n' > "$src_dir/part.cl"
         printf '%s\nint main() { printf("%%d\\n", part()); return 0; }\n' "$line" > "$src_dir/main.cl"
         shift_mtime "$src_dir/part.cl" -20
@@ -710,7 +711,7 @@ clike_cache_changed_file_test() {
             issues+=("$line: expected 1 1 2, got $out")
         fi
     done
-    rm -rf "$src_dir"
+    rm -rf "$top_dir"
     if [ ${#issues[@]} -eq 0 ]; then
         return 0
     fi
