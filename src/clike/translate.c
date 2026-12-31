@@ -80,11 +80,7 @@ static void vmName(const ASTNodeClike *decl, char *buffer, size_t size) {
 /* The VM's name for a struct: "struct Name", which no variable or function can have. A number tells
  * apart two that differ only by case. */
 static void recordName(const ClikeStruct *record, char *buffer, size_t size) {
-    int same = 0;
-    for (const ClikeStruct *s = record->next; s; s = s->next) {
-        if (strcasecmp(s->name, record->name) == 0) same++;
-    }
-    if (same) snprintf(buffer, size, "struct %s__c%d", record->name, same + 1);
+    if (record->namesakes) snprintf(buffer, size, "struct %s__c%d", record->name, record->namesakes + 1);
     else snprintf(buffer, size, "struct %s", record->name);
 }
 

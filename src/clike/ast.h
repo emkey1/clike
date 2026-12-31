@@ -122,6 +122,7 @@ struct ClikeStruct {
     struct AST *record;     // The VM's record type (translate.c)
     bool checked;
     bool checking;
+    int namesakes;          // How many older ones have its name but for the case, which the VM doesn't see
     int levels;             // How many structs it holds inside each other, itself included
     struct ClikeStruct *next;
 };

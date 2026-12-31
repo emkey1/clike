@@ -1,4 +1,5 @@
 #include "clike/parser.h"
+#include "common/name_index.h"
 #include "core/utils.h"
 #include "clike/errors.h"
 #include "clike/semantics.h"
@@ -36,18 +37,34 @@ VarType clikeTokenTypeToVarType(ClikeTokenType t) {
 // ---- Structs ----
 
 static PSCAL_THREAD_LOCAL ClikeStruct *clike_structs = NULL;
+static PSCAL_THREAD_LOCAL ClikeStruct **structPlaces = NULL; // The same ones, for the index
+static PSCAL_THREAD_LOCAL int structRoom = 0;
+static PSCAL_THREAD_LOCAL NameIndex structNames;
 
 ClikeStruct *clikeStructByName(const char *name, int length, bool create) {
-    for (ClikeStruct *s = clike_structs; s; s = s->next) {
+    for (int i = nameIndexNewest(&structNames, name, (size_t)length); i >= 0; i = nameIndexOlder(&structNames, i)) {
+        ClikeStruct *s = structPlaces[i];
         if (strncmp(s->name, name, (size_t)length) == 0 && s->name[length] == '\0') return s;
     }
     if (!create) return NULL;
     ClikeStruct *made = (ClikeStruct*)calloc(1, sizeof(ClikeStruct));
     if (made) made->name = strndup(name, (size_t)length);
-    if (!made || !made->name) {
+    for (int i = nameIndexNewest(&structNames, name, (size_t)length); made && made->name && i >= 0;
+         i = nameIndexOlder(&structNames, i)) {
+        if (strcasecmp(structPlaces[i]->name, made->name) == 0) made->namesakes++;
+    }
+    if (structNames.count == structRoom) {
+        ClikeStruct **more = (ClikeStruct**)realloc(structPlaces, (size_t)(structRoom + 1) * 2 * sizeof(*more));
+        if (more) {
+            structPlaces = more;
+            structRoom = (structRoom + 1) * 2;
+        }
+    }
+    if (!made || !made->name || structNames.count == structRoom || !nameIndexAdd(&structNames, name, (size_t)length)) {
         fprintf(stderr, "Out of memory\n");
         exit(EXIT_FAILURE);
     }
+    structPlaces[structNames.count - 1] = made;
     made->next = clike_structs;
     clike_structs = made;
     return made;
@@ -125,6 +142,10 @@ void clikeFreeStructs(void) {
         free(clike_structs);
         clike_structs = next;
     }
+    nameIndexFree(&structNames);
+    free(structPlaces);
+    structPlaces = NULL;
+    structRoom = 0;
 }
 
 // ---- Tokens and errors ----

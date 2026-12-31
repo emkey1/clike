@@ -7,6 +7,7 @@
 #include "clike/parser.h"
 #include "clike/preproc.h"
 #include "ast/ast.h"
+#include "common/name_index.h"
 #include "common/stack_guard.h"
 #include "backend_ast/builtin.h"
 #include <pscal_paths.h>
@@ -446,7 +447,9 @@ typedef struct {
 #define TABLE(type) struct { type *items; int count; int capacity; }
 
 static PSCAL_THREAD_LOCAL TABLE(Binding) bindings;
+static PSCAL_THREAD_LOCAL NameIndex bindingNames; // Of bindings
 static PSCAL_THREAD_LOCAL TABLE(Function) functions;
+static PSCAL_THREAD_LOCAL NameIndex functionNames; // Where each stands in it
 static PSCAL_THREAD_LOCAL TABLE(Spelling) spellings;
 static PSCAL_THREAD_LOCAL TABLE(Module) modules;
 static PSCAL_THREAD_LOCAL TABLE(char *) importsSeen;
@@ -520,7 +523,8 @@ static bool sameNameAnyCase(const ClikeToken *token, const char *name, int lengt
 }
 
 static Function *findFunction(const ClikeToken *name) {
-    for (int i = 0; i < functions.count; i++) {
+    for (int i = nameIndexNewest(&functionNames, name->lexeme, (size_t)name->length); i >= 0;
+         i = nameIndexOlder(&functionNames, i)) {
         const ClikeToken *known = &functions.items[i].decl->token;
         if (sameNameAnyCase(name, known->lexeme, known->length)) return &functions.items[i];
     }
@@ -558,6 +562,21 @@ static int nameTag(const ClikeToken *token) {
     return tag;
 }
 
+static void bindName(ASTNodeClike *decl, const char *name, int length) {
+    nameIndexCut(&bindingNames, bindings.count);
+    PUSH(bindings, (Binding){decl, name, length});
+    if (!nameIndexAdd(&bindingNames, name, (size_t)length)) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
+    }
+}
+
+// The newest binding that may have the name; nameIndexOlder gives the others.
+static int newestBinding(const char *name, int length) {
+    nameIndexCut(&bindingNames, bindings.count);
+    return nameIndexNewest(&bindingNames, name, (size_t)length);
+}
+
 static int openScope(void) {
     int outer = scopeStart;
     scopeStart = bindings.count;
@@ -571,7 +590,7 @@ static void closeScope(int outer) {
 
 static void declare(ASTNodeClike *decl) {
     const ClikeToken *name = &decl->token;
-    for (int i = scopeStart; i < bindings.count; i++) {
+    for (int i = newestBinding(name->lexeme, name->length); i >= scopeStart; i = nameIndexOlder(&bindingNames, i)) {
         if (sameName(name, bindings.items[i].name, bindings.items[i].length)) {
             problem("Scope", name, "duplicate %s '%.*s'", decl->type == TCAST_PARAM ? "parameter" : "declaration",
                     name->length, name->lexeme);
@@ -580,7 +599,7 @@ static void declare(ASTNodeClike *decl) {
     }
     if (decl->is_static) decl->name_tag = 2000000 + madeNames++;
     else decl->name_tag = inSwitch || decl->hoisted ? 1000 + hoistedCount++ : nameTag(name);
-    PUSH(bindings, (Binding){decl, name->lexeme, name->length});
+    bindName(decl, name->lexeme, name->length);
 }
 
 // The variable whose first value is being checked. That value can take its size and its address, but where it reads
@@ -589,7 +608,7 @@ static PSCAL_THREAD_LOCAL const ASTNodeClike *startingVariable = NULL;
 static PSCAL_THREAD_LOCAL bool seesStarting = false;
 
 static Binding *lookUp(const ClikeToken *name) {
-    for (int i = bindings.count - 1; i >= 0; i--) {
+    for (int i = newestBinding(name->lexeme, name->length); i >= 0; i = nameIndexOlder(&bindingNames, i)) {
         if (startingVariable && bindings.items[i].decl == startingVariable && !seesStarting) continue;
         if (sameName(name, bindings.items[i].name, bindings.items[i].length)) return &bindings.items[i];
     }
@@ -2020,7 +2039,8 @@ static void checkExtern(ASTNodeClike *decl, bool local) {
     }
     checkDeclaredType(decl, false);
     Binding *known = NULL;
-    for (int i = 0; i < bindings.count && !known; i++) {
+    // The oldest of them, here and in checkVariable
+    for (int i = newestBinding(name->lexeme, name->length); i >= 0; i = nameIndexOlder(&bindingNames, i)) {
         const Binding *b = &bindings.items[i];
         if (b->decl && b->decl->parent && b->decl->parent->type == TCAST_PROGRAM && sameName(name, b->name, b->length)) known = &bindings.items[i];
     }
@@ -2031,7 +2051,7 @@ static void checkExtern(ASTNodeClike *decl, bool local) {
                 pscalPlaceName(known->decl->token.line, 0));
     } else if (local) {
         ASTNodeClike *defined = known->decl;
-        PUSH(bindings, (Binding){defined, name->lexeme, name->length});
+        bindName(defined, name->lexeme, name->length);
     }
 }
 
@@ -2045,7 +2065,8 @@ static void checkVariable(ASTNodeClike *decl, bool local) {
     decl->hoisted = local && !decl->is_static && currentFunction && currentFunction->uses_goto;
     checkDeclaredType(decl, local && !inSwitch && !decl->is_static);
     Binding *external = NULL;
-    for (int i = 0; !local && i < bindings.count && !external; i++) {
+    for (int i = local ? -1 : newestBinding(decl->token.lexeme, decl->token.length); i >= 0;
+         i = nameIndexOlder(&bindingNames, i)) {
         Binding *b = &bindings.items[i];
         if (b->decl && b->decl->is_extern && sameName(&decl->token, b->name, b->length)) external = b;
     }
@@ -2343,7 +2364,7 @@ static void declareFunction(ASTNodeClike *decl) {
     Function *known = findFunction(&decl->token);
     const ClikeToken *name = &decl->token;
     if (!known) {
-        PUSH(functions, (Function){decl, false});
+        if (nameIndexAdd(&functionNames, name->lexeme, (size_t)name->length)) PUSH(functions, (Function){decl, false});
     } else if (decl->right && known->decl->right) {
         problem("Scope", name, "duplicate function definition '%.*s'", name->length, name->lexeme);
     } else if (decl->right) {
@@ -2530,7 +2551,9 @@ static void checkFunctions(ASTNodeClike *tree) {
 
 static void clearTables(void) {
     free(bindings.items);
+    nameIndexFree(&bindingNames);
     free(functions.items);
+    nameIndexFree(&functionNames);
     free(spellings.items);
     free(labels.items);
     memset(&labels, 0, sizeof(labels));
@@ -2548,7 +2571,7 @@ void analyzeSemanticsClike(ASTNodeClike *program) {
 
     static const char *const kStreams[] = {"stdin", "stdout", "stderr"};
     for (size_t i = 0; i < sizeof(kStreams) / sizeof(kStreams[0]); i++) {
-        PUSH(bindings, (Binding){NULL, kStreams[i], (int)strlen(kStreams[i])});
+        bindName(NULL, kStreams[i], (int)strlen(kStreams[i]));
     }
     forEachTree(program, declareFunctions);
     forEachTree(program, checkGlobals);
